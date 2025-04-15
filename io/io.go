@@ -1,33 +1,31 @@
 package main
 
 import (
+	"log"
+	"net/http"
+	"strconv"
+	
 	"github.com/sisoputnfrba/tp-golang/io/globals"
 	"github.com/sisoputnfrba/tp-golang/io/utils"
-
-	"log"
 )
 
 func main() {
 	utils.ConfigurarLogger()
+	
+	globals.ClientConfig = utils.IniciarConfiguracion("configsIO/config.json")
 
-	// loggear "Hola soy un log" usando la biblioteca log
-	//config := utils.IniciarConfiguracion("config.json")
-	
-	
-	globals.ClientConfig = utils.IniciarConfiguracion("config.json")
-	
-	// validar que la config este cargada correctamente
 	if globals.ClientConfig == nil {
 		log.Fatalf("No se puede cargar la configuración")
 	}
 	
-	// loggeamos el valor de la config
-	log.Println("Mensaje configurado: ",globals.ClientConfig.Mensaje)
 	
-	// ADVERTENCIA: Antes de continuar, tenemos que asegurarnos que el servidor esté corriendo para poder conectarnos a él
-	
-	// enviar un mensaje al servidor con el valor de la config
-	log.Println("Enciando Mensaje al servidor...")
-	utils.EnviarMensaje(globals.ClientConfig.Ip, globals.ClientConfig.Puerto, globals.ClientConfig.Mensaje)
+	log.Println("IO iniciado")
 
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mensaje", utils.RecibirMensaje)
+	log.Printf("Kernel escuchando en puerto: %d", globals.ClientConfig.PortKernel)
+	http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortKernel), mux)
+	
+	log.Println("Enviando Mensaje al Kernel...")
+	utils.InicializarConexion()
 }
