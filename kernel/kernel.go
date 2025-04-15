@@ -7,23 +7,26 @@ import (
 
 	"github.com/sisoputnfrba/tp-golang/kernel/globals"
 	"github.com/sisoputnfrba/tp-golang/kernel/utils"
+	"github.com/sisoputnfrba/tp-golang/utils/conexiones"
 )
 
 func main() {
 	utils.ConfigurarLogger()
-	globals.ClienteConfig = utils.IniciarConfiguracion("configKernel/config.json")
+	
+	globals.ClientConfig = &globals.Config{}
+	err := connectionUtils.IniciarConfiguracion("configKernel/config.json", globals.ClientConfig)
 
-	if globals.ClienteConfig == nil {
-		log.Fatalf("Error a cargar la configuracion")
+	if err != nil {
+		log.Fatalf("No se pudo cargar la configuración: %s", err.Error())
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/mensaje", utils.RecibirMensaje)
+	mux.HandleFunc("/mensaje", connectionUtils.RecibirMensaje)
 	log.Printf("Kernel iniciado ")
-	err := http.ListenAndServe(":"+strconv.Itoa(globals.ClienteConfig.PortKernel), mux)
+	err = http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortKernel), mux)
 
 	if err != nil {
 		log.Fatalf("Error al conectarse con el servidor")
 	}
-	
+
 }
