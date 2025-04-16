@@ -6,11 +6,12 @@ import (
 	//"fmt"
 	"io"
 	"log"
-	//"net/http"
+	"net/http"
 	"os"
+	"strconv"
 
 	"github.com/sisoputnfrba/tp-golang/kernel/globals"
-	"github.com/sisoputnfrba/tp-golang/utils/conexiones"
+	connectionUtils "github.com/sisoputnfrba/tp-golang/utils/conexiones"
 )
 
 func ConfigurarLogger() {
@@ -22,10 +23,29 @@ func ConfigurarLogger() {
 	log.SetOutput(mw)
 }
 
-
-func InicializarConexion(){
-    if globals.ClientConfig == nil {
-        log.Fatal("No se puede establecer conexión, configuración no inicializada.")
-    }
+func InicializarConexion() {
+	if globals.ClientConfig == nil {
+		log.Fatal("No se puede establecer conexión, configuración no inicializada.")
+	}
 	connectionUtils.EnviarMensaje(globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory, "Soy el Modulo de Kernel")
+}
+func IniciarServidor() {
+	ConfigurarLogger()
+
+	globals.ClientConfig = &globals.Config{}
+	err := connectionUtils.IniciarConfiguracion("configKernel/config.json", globals.ClientConfig)
+
+	if err != nil {
+		log.Fatalf("No se pudo cargar la configuración: %s", err.Error())
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mensaje", connectionUtils.RecibirMensaje)
+	log.Printf("Kernel iniciado ")
+	err = http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortKernel), mux)
+
+	if err != nil {
+		log.Fatalf("Error al conectarse con el servidor")
+	}
+
 }
