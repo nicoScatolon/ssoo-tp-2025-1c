@@ -15,7 +15,7 @@ import (
 )
 
 func ConfigurarLogger() {
-	logFile, err := os.OpenFile("logsIO.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
+	logFile, err := os.OpenFile("logsKernel.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
 	if err != nil {
 		panic(err)
 	}
@@ -23,10 +23,13 @@ func ConfigurarLogger() {
 	log.SetOutput(mw)
 }
 
-func InicializarConexion() {
+func InicializarConexionMemoria() {
 	if globals.ClientConfig == nil {
 		log.Fatal("No se puede establecer conexión, configuración no inicializada.")
+
 	}
+	log.Printf("Kernel escuchando en puerto: %d", globals.ClientConfig.PortKernel)
+	log.Printf("Enviando Mensaje a Memoria...")
 	connectionUtils.EnviarMensaje(globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory, "Soy el Modulo de Kernel")
 }
 func IniciarServidor() {
