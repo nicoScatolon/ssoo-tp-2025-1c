@@ -11,7 +11,7 @@ import (
 	"strconv"
 
 	"github.com/sisoputnfrba/tp-golang/kernel/globals"
-	connectionUtils "github.com/sisoputnfrba/tp-golang/utils/conexiones"
+	"github.com/sisoputnfrba/tp-golang/utils/conexiones"
 )
 
 func ConfigurarLogger() {
