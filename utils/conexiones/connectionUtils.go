@@ -47,7 +47,7 @@ func RecibirMensaje(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	
-	log.Println("Se ha establecido una conexion con IO")
+	log.Println("Se ha establecido una conexion")
 	log.Printf("%+v\n", mensaje)
 
 	w.WriteHeader(http.StatusOK)
