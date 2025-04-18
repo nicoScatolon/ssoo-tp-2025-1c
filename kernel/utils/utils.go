@@ -11,7 +11,7 @@ import (
 	"strconv"
 
 	"github.com/sisoputnfrba/tp-golang/kernel/globals"
-	"github.com/sisoputnfrba/tp-golang/utils/conexiones"
+	connectionUtils "github.com/sisoputnfrba/tp-golang/utils/conexiones"
 )
 
 func ConfigurarLogger() {
@@ -23,17 +23,18 @@ func ConfigurarLogger() {
 	log.SetOutput(mw)
 }
 
-func InicializarConexionMemoria() {
+func EnviarMensajeMemoria() {
+
 	if globals.ClientConfig == nil {
 		log.Fatal("No se puede establecer conexión, configuración no inicializada.")
 
 	}
 	log.Printf("Kernel escuchando en puerto: %d", globals.ClientConfig.PortKernel)
 	log.Printf("Enviando Mensaje a Memoria...")
+
 	connectionUtils.EnviarMensaje(globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory, "Soy el Modulo de Kernel")
 }
 func IniciarServidor() {
-	ConfigurarLogger()
 
 	globals.ClientConfig = &globals.Config{}
 	err := connectionUtils.IniciarConfiguracion("configKernel/config.json", globals.ClientConfig)
@@ -45,10 +46,19 @@ func IniciarServidor() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mensaje", connectionUtils.RecibirMensaje)
 	log.Printf("Kernel iniciado ")
-	err = http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortKernel), mux)
+
+	go func() {
+		if err :=
+			http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortKernel), mux); err != nil { // Funcion bloqueante, espera indefinidamente hasta que reciba un mensaje
+			log.Fatalf("Error al iniciar servidor HTTP: %s", err.Error())
+		}
+	}()
+	EnviarMensajeMemoria()
+	// err = http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortKernel), mux) // Funcion bloqueante, espera indefinidamente hasta que reciba un mensaje
+	// log.Fatalf("Error al iniciar servidor HTTP: %s", err.Error())
 
 	if err != nil {
 		log.Fatalf("Error al conectarse con el servidor")
 	}
-
+	select {}
 }
