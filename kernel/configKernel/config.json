@@ -1,0 +1,10 @@
+{
+	"port_kernel": 8001,
+	"ip_memory":"127.0.0.1",
+	"port_memory": 8002,
+	"scheduler_algorithm":"FIFO",
+	"new_algorithm":"PMCP",
+	"alpha": 4,
+	"suspension_time": 4500, 
+	"log_level": "DEBUG"
+}
