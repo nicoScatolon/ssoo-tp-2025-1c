@@ -14,6 +14,7 @@ import (
 	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
+
 func ConfigurarLogger() {
 	logFile, err := os.OpenFile("logsKernel.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
 	if err != nil {
@@ -45,6 +46,8 @@ func IniciarServidor() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mensaje", connectionUtils.RecibirMensaje)
+	mux.HandleFunc("/handshake", connectionUtils.RecibirHandshake)
+
 	log.Printf("Kernel iniciado ")
 
 	go func() {
@@ -62,3 +65,4 @@ func IniciarServidor() {
 	}
 	select {}
 }
+

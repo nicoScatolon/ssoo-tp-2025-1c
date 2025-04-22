@@ -14,6 +14,11 @@ import (
 type Mensaje struct {
 	Mensaje string `json:"mensaje"`
 }
+type Handshake struct {
+	Nombre string `json:"nombre"`
+	IP     string `json:"ip"`
+	Puerto int    `json:"puerto"`
+}
 
 //Eliminé el ConfigurarLogger, cada módulo hará el suyo.
 
@@ -79,4 +84,23 @@ func EnviarMensaje(ip string, puerto int, mensajeTxt string) error {
 
 	log.Printf("respuesta del servidor: %s", resp.Status)
 	return nil
+}
+
+func RecibirHandshake(w http.ResponseWriter, r *http.Request) {
+	var handshake Handshake
+	err := json.NewDecoder(r.Body).Decode(&handshake)
+	if err != nil {
+		log.Printf("Error al decodificar handshake: %s", err.Error())
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte("Error al decodificar handshake"))
+		return
+	}
+
+	log.Printf("Handshake recibido:\nNombre: %s\nIP: %s\nPuerto: %d\n", handshake.Nombre, handshake.IP, handshake.Puerto)
+
+
+	// Acá podrías guardar el módulo en una lista de conexiones activas, etc.
+
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("Handshake OK"))
 }
