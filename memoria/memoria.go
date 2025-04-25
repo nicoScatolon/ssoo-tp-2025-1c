@@ -1,15 +1,13 @@
 package main
 
-import(
-
+import (
 	"log"
 	"net/http"
 	"strconv"
 
-	"github.com/sisoputnfrba/tp-golang/memoria/utils"
-	"github.com/sisoputnfrba/tp-golang/utils/conexiones"
 	"github.com/sisoputnfrba/tp-golang/memoria/globals"
-
+	"github.com/sisoputnfrba/tp-golang/memoria/utils"
+	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
 func main() {
@@ -30,7 +28,5 @@ func main() {
 	if err != nil {
 		log.Fatalf("Error al conectarse con el servidor")
 	}
-
-
 
 }

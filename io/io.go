@@ -7,7 +7,7 @@ import (
 
 	"github.com/sisoputnfrba/tp-golang/io/globals"
 	"github.com/sisoputnfrba/tp-golang/io/utils"
-	connectionUtils "github.com/sisoputnfrba/tp-golang/utils/conexiones"
+	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
 func main() {
@@ -44,5 +44,5 @@ func main() {
 	}()
 
 	log.Println("Enviando Mensaje al Kernel...")
-	connectionUtils.EnviarMensaje(globals.ClientConfig.IPKernel, globals.ClientConfig.PortKernel, "Soy el Modulo de IO")
+	connectionUtils.EnviarMensaje(globals.ClientConfig.IPKernel, globals.ClientConfig.PortKernel, "Hola Kernel, Soy el Modulo de IO")
 }

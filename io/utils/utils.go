@@ -8,10 +8,8 @@ import (
 	"log"
 	//"net/http"
 	"os"
-
 	// "github.com/sisoputnfrba/tp-golang/io/globals"
-
-	// "github.com/sisoputnfrba/tp-golang/utils/conexiones"
+	// "github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
 func ConfigurarLogger() {

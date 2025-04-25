@@ -4,15 +4,15 @@ import (
 	//"bytes"
 	//"encoding/json"
 	//"fmt"
-	"log"
 	"io"
+	"log"
+
 	//"net/http"
 	"os"
-
-// 	"github.com/sisoputnfrba/tp-golang/kernel/globals"
-	// "github.com/sisoputnfrba/tp-golang/utils/conexiones"
+	//	"github.com/sisoputnfrba/tp-golang/kernel/globals"
+	//
+	// "github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
-
 
 func ConfigurarLogger() {
 	logFile, err := os.OpenFile("logsMemoria.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
@@ -22,7 +22,6 @@ func ConfigurarLogger() {
 	mw := io.MultiWriter(os.Stdout, logFile)
 	log.SetOutput(mw)
 }
-
 
 // func InicializarConexion(){
 //     if globals.ClientConfig == nil {
