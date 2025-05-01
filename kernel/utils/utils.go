@@ -3,9 +3,6 @@ package utils
 import (
 	"bytes"
 	"encoding/json"
-
-	//"encoding/json"
-
 	"fmt"
 	"io"
 	"log"
@@ -13,6 +10,7 @@ import (
 	"os"
 	"strconv"
 
+	"github.com/sisoputnfrba/tp-golang/kernel/dispositivos"
 	"github.com/sisoputnfrba/tp-golang/kernel/globals"
 	connectionUtils "github.com/sisoputnfrba/tp-golang/utils/conexiones"
 )
@@ -39,6 +37,19 @@ type PCB struct {
 type HandshakeMemoria struct {
 	PID     int `json:"pid"`
 	Tamanio int `json:"tamanio"`
+}
+type HandshakeIo struct {
+	Nombre string `json:"nombre"`
+	IP     string `json:"ip"`
+	Puerto int    `json:"puerto"`
+}
+
+//	type ProcesoIo struct {
+//		PID     int `json:"pid"`
+//		Duracion int `json:"duracion"`
+//	}
+type AvisoFinIO struct {
+	Nombre string `json:"nombre"` // nombre del IO
 }
 type Cola[T any] struct {
 	elementos []T
@@ -119,6 +130,78 @@ func RealizarHandshakeMemoria(pid int, tamanio_proceso int) {
 
 func (cola *Cola[T]) EstaVacia() bool {
 	return len(cola.elementos) == 0
+}
+
+// esta en IO tiene cosas distintas habría que ver cual es mejor
+func RecibirHandshakeIo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost { //verifico que sea un POST
+		http.Error(w, "Método no permitido", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var handshake HandshakeIo
+	if err := json.NewDecoder(r.Body).Decode(&handshake); err != nil {
+		log.Printf("Error al decodificar handshake: %s", err.Error())
+		http.Error(w, "Error al decodificar handshake", http.StatusBadRequest)
+		return
+	}
+
+	log.Printf("Dispositivo recibido:\nNombre: %s\nIP: %s\nPuerto: %d\n", handshake.Nombre, handshake.IP, handshake.Puerto)
+
+	dispositivos.RegistrarModulo(handshake.Nombre, handshake.IP, handshake.Puerto)
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("Handshake OK"))
+}
+
+func EnviarPedidoIO(nombre string, pid int, duracion int) {
+	io := dispositivos.Obtener(nombre)
+	if io == nil {
+		fmt.Println("Error: módulo IO no encontrado")
+		return
+	}
+
+	data := ProcesoIo{PID: pid, Duracion: duracion}
+	body, err := json.Marshal(data)
+	if err != nil {
+		fmt.Println("Error al serializar pedido IO:", err)
+		return
+	}
+
+	url := fmt.Sprintf("http://%s:%d/io", io.IP, io.Puerto)
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		fmt.Printf("Error al enviar al módulo IO (%s): %s\n", nombre, err)
+		return
+	}
+	defer resp.Body.Close()
+
+	fmt.Printf("Pedido IO enviado a %s: PID=%d, Duración=%dms\n", nombre, pid, duracion)
+}
+
+func RecibirDesbloqueo(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Método no permitido", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var aviso AvisoFinIO
+	err := json.NewDecoder(r.Body).Decode(&aviso)
+	if err != nil {
+		http.Error(w, "Error al decodificar aviso", http.StatusBadRequest)
+		return
+	}
+
+	fmt.Printf("IO %s informó desbloqueo.\n", aviso.Nombre)
+	dispositivos.Liberar(aviso.Nombre)
+
+	// Desencolar y reenviar al siguiente
+	siguienteProceso := dispositivos.ObtenerSiguienteBloqueado(aviso.Nombre)
+	if siguienteProceso != nil {
+		fmt.Printf("Reenviando proceso %d al IO %s.\n", siguienteProceso.PID, aviso.Nombre)
+		dispositivos.Ocupar(aviso.Nombre)
+		// Podrías almacenar duración por PID, aquí es hardcoded por simplicidad:
+		EnviarAlModuloIO(aviso.Nombre, siguienteProceso.PID, siguienteProceso.Duracion)
+	}
 }
 
 func EnviarMensajeMemoria() {
