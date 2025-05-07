@@ -9,6 +9,11 @@ import (
 	"net/http"
 	"os"
 )
+type Handshake struct {
+	Identificador string `json:"nombre"`
+	IP     string `json:"ip"`
+	Puerto int    `json:"puerto"`
+}
 
 // Estructura simple para encapsular un mensaje de texto en formato JSON.
 type Mensaje struct {
@@ -68,6 +73,30 @@ func EnviarMensaje(ip string, puerto int, mensajeTxt string) error {
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
 		log.Printf("error enviando mensaje a ip:%s puerto:%d -> %s", ip, puerto, err.Error())
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("respuesta no exitosa del servidor: %s", resp.Status)
+		return fmt.Errorf("respuesta no exitosa: %s", resp.Status)
+	}
+
+	log.Printf("respuesta del servidor: %s", resp.Status)
+	return nil
+}
+
+func EnviarHandshake(ip string, puerto int, handshake Handshake) error {
+	body, err := json.Marshal(handshake)
+	if err != nil {
+		log.Printf("error codificando handshake: %s", err.Error())
+		return err
+	}
+
+	url := fmt.Sprintf("http://%s:%d/handshake", ip, puerto)
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		log.Printf("error enviando handshake a ip:%s puerto:%d -> %s", ip, puerto, err.Error())
 		return err
 	}
 	defer resp.Body.Close()

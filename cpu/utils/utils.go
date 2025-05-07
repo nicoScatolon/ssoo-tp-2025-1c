@@ -8,11 +8,13 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"time"
 	"strconv"
+	"time"
 
 	"github.com/sisoputnfrba/tp-golang/cpu/globals"
+	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
+
 // ContextoEjecucion representa el estado actual de un proceso en ejecución
 type ContextoEjecucion struct {
 	PID int `json:"pid"`
@@ -28,38 +30,16 @@ type Instruccion struct {
 	TiempoIO    int    `json:"tiempo_io,omitempty"`
 }
 
-// EstadoProceso representa el estado actual de un proceso
-type EstadoProceso struct {
-	PID       int       `json:"pid"`
-	Estado    string    `json:"estado"`
-	Timestamp time.Time `json:"timestamp"`
-}
-
-type Handshake struct {
-	Identificador string `json:"nombre"`
-	IP     string `json:"ip"`
-	Puerto int    `json:"puerto"`
-}
-
 var config *globals.Config
 
-// IniciarConfiguracion carga la configuración desde un archivo JSON
-func IniciarConfiguracion(filePath string, config interface{}) error {
-	configFile, err := os.Open(filePath)
+// Iniciar configuración CPU
+func IniciarConfiguracionCPU() {
+	ConfigurarLogger()
+	globals.ConfigCPU = &globals.Config{}
+	err := connectionUtils.IniciarConfiguracion("./configsCPU/config.json", globals.ConfigCPU)
 	if err != nil {
-		log.Printf("Error al abrir el archivo de configuración: %v", err)
-		return err
+		log.Fatalf("Error al cargar la configuración: %v", err)
 	}
-	defer configFile.Close()
-
-	jsonParser := json.NewDecoder(configFile)
-	err = jsonParser.Decode(config)
-	if err != nil {
-		log.Printf("Error al decodificar el archivo de configuración: %v", err)
-		return err
-	}
-
-	return nil
 }
 
 // ConfigurarLogger configura el logger para el módulo CPU
@@ -74,60 +54,30 @@ func ConfigurarLogger() {
 	log.Println("Logger configurado correctamente")
 }
 
-// Iniciar configuración CPU
-func IniciarConfiguracionCPU() {
-	ConfigurarLogger()
-	globals.ConfigCPU = &globals.Config{}
-	err := IniciarConfiguracion("./configsCPU/config.json", globals.ConfigCPU)
-	if err != nil {
-		log.Fatalf("Error al cargar la configuración: %v", err)
-	}
-}
-
 func LevantarServidorHTTP(puerto int, mux *http.ServeMux) {
 	go func() {
+		log.Printf("CPU escuchando en el puerto %d\n", puerto)
 		if err := http.ListenAndServe(":"+strconv.Itoa(puerto), mux); err != nil {
 			log.Fatalf("Error al iniciar servidor HTTP: %s", err.Error())
 		}
 	}()
 }
 
-func EnviarHandshake(ip string, puerto int, handshake Handshake) error {
-	body, err := json.Marshal(handshake)
-	if err != nil {
-		log.Printf("error codificando handshake: %s", err.Error())
-		return err
-	}
 
-	url := fmt.Sprintf("http://%s:%d/handshake", ip, puerto)
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
-	if err != nil {
-		log.Printf("error enviando handshake a ip:%s puerto:%d -> %s", ip, puerto, err.Error())
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		log.Printf("respuesta no exitosa del servidor: %s", resp.Status)
-		return fmt.Errorf("respuesta no exitosa: %s", resp.Status)
-	}
-
-	log.Printf("respuesta del servidor: %s", resp.Status)
-	return nil
-}
 // Realizar Handshake con el Kernel
 func RealizarHandshake(identificador string) {
-	handshake := Handshake{
+	handshake := connectionUtils.Handshake{
 		Identificador: identificador,
 		IP:     config.IPCpu,
 		Puerto: config.PuertoCPU,
 	}
 
 	log.Println("Enviando handshake al Kernel...")
-	if err := EnviarHandshake(config.IPKernel, config.PuertoKernel, handshake); err != nil {
+	if err := connectionUtils.EnviarHandshake(config.IPKernel, config.PuertoKernel, handshake); err != nil {
 		log.Fatalf("Error enviando handshake: %s", err)
 	}
 }
+
 
 // Manejador de /dispatch - Recibe contexto de ejecución
 func HandleDispatch(w http.ResponseWriter, r *http.Request) {
