@@ -1,6 +1,5 @@
 package globals
 
-import "time"
 
 // Config contiene la configuración del módulo CPU
 type Config struct {
@@ -18,24 +17,4 @@ type Config struct {
 	LogLevel         string `json:"log_level"`
 }
 
-// ContextoEjecucion representa el estado actual de un proceso en ejecución
-type ContextoEjecucion struct {
-	PID int `json:"pid"`
-	PC  int `json:"pc"`
-}
-
-type Instruccion struct {
-	Tipo        string `json:"tipo"`
-	Direccion   int    `json:"direccion,omitempty"`
-	Tamaño      int    `json:"tamaño,omitempty"`
-	Valor       string `json:"valor,omitempty"`
-	Dispositivo string `json:"dispositivo,omitempty"`
-	TiempoIO    int    `json:"tiempo_io,omitempty"`
-}
-
-// EstadoProceso representa el estado actual de un proceso
-type EstadoProceso struct {
-	PID       int       `json:"pid"`
-	Estado    string    `json:"estado"`
-	Timestamp time.Time `json:"timestamp"`
-}
+var ConfigCPU *Config
