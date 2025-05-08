@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
-	"os"
-	"strconv"
 	"time"
 
 	"github.com/sisoputnfrba/tp-golang/cpu/globals"
@@ -34,33 +31,12 @@ var config *globals.Config
 
 // Iniciar configuración CPU
 func IniciarConfiguracionCPU() {
-	ConfigurarLogger()
-	globals.ConfigCPU = &globals.Config{}
+	connectionUtils.ConfigurarLogger("cpu.log")
+	config = &globals.Config{}
 	err := connectionUtils.IniciarConfiguracion("./configsCPU/config.json", globals.ConfigCPU)
 	if err != nil {
 		log.Fatalf("Error al cargar la configuración: %v", err)
 	}
-}
-
-// ConfigurarLogger configura el logger para el módulo CPU
-func ConfigurarLogger() {
-	logFile, err := os.OpenFile("cpu.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
-	if err != nil {
-		log.Fatalf("Error al configurar el logger: %v", err)
-	}
-
-	multiWriter := io.MultiWriter(os.Stdout, logFile)
-	log.SetOutput(multiWriter)
-	log.Println("Logger configurado correctamente")
-}
-
-func LevantarServidorHTTP(puerto int, mux *http.ServeMux) {
-	go func() {
-		log.Printf("CPU escuchando en el puerto %d\n", puerto)
-		if err := http.ListenAndServe(":"+strconv.Itoa(puerto), mux); err != nil {
-			log.Fatalf("Error al iniciar servidor HTTP: %s", err.Error())
-		}
-	}()
 }
 
 

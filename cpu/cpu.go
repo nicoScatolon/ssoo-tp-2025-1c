@@ -7,7 +7,7 @@ import (
 
 	"github.com/sisoputnfrba/tp-golang/cpu/globals"
 	"github.com/sisoputnfrba/tp-golang/cpu/utils"
-	
+	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
 var config *globals.Config
@@ -31,5 +31,5 @@ func main() {
 	
 	utils.RealizarHandshake(identificadorCPU)
 	
-	utils.LevantarServidorHTTP(puerto, mux)	
+	connectionUtils.LevantarServidorHTTP("CPU",puerto, mux)	
 }

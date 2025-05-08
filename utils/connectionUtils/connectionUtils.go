@@ -2,7 +2,8 @@ package connectionUtils
 
 import (
 	"bytes"
-	//"io"
+	"io"
+	"strconv"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -10,7 +11,7 @@ import (
 	"os"
 )
 type Handshake struct {
-	Identificador string `json:"nombre"`
+	Identificador string `json:"identificador"`
 	IP     string `json:"ip"`
 	Puerto int    `json:"puerto"`
 }
@@ -35,6 +36,28 @@ func IniciarConfiguracion(filePath string, config interface{}) error {
 		return err
 	}
 	return nil
+}
+
+// ConfigurarLogger configura el logger para el módulo CPU
+func ConfigurarLogger(nombreArchivo string) {
+	logFile, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
+	if err != nil {
+		log.Fatalf("Error al configurar el logger: %v", err)
+	}
+
+	multiWriter := io.MultiWriter(os.Stdout, logFile)
+	log.SetOutput(multiWriter)
+	log.Println("Logger configurado correctamente")
+}
+
+
+func LevantarServidorHTTP(nombreModulo string,puerto int, mux *http.ServeMux) {
+	go func() {
+		log.Printf("%s escuchando en el puerto %d\n", nombreModulo, puerto)
+		if err := http.ListenAndServe(":"+strconv.Itoa(puerto), mux); err != nil {
+			log.Fatalf("Error al iniciar servidor HTTP: %s", err.Error())
+		}
+	}()
 }
 
 // RecibirMensaje es un handler HTTP para recibir mensajes JSON.
