@@ -6,12 +6,11 @@ import (
 	"strconv"
 
 	"github.com/sisoputnfrba/tp-golang/memoria/globals"
-	"github.com/sisoputnfrba/tp-golang/memoria/utils"
 	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
 func main() {
-	utils.ConfigurarLogger()
+	connectionUtils.ConfigurarLogger("logsMemoria.log")
 
 	globals.ClientConfig = &globals.Config{}
 	err := connectionUtils.IniciarConfiguracion("config/configMemoria.json", globals.ClientConfig)

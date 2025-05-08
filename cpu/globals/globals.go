@@ -1,6 +1,5 @@
 package globals
 
-
 // Config contiene la configuración del módulo CPU
 type Config struct {
 	IPCpu            string `json:"ip_cpu"`

@@ -2,18 +2,19 @@ package connectionUtils
 
 import (
 	"bytes"
-	"io"
-	"strconv"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 )
+
 type Handshake struct {
 	Identificador string `json:"identificador"`
-	IP     string `json:"ip"`
-	Puerto int    `json:"puerto"`
+	IP            string `json:"ip"`
+	Puerto        int    `json:"puerto"`
 }
 
 // Estructura simple para encapsular un mensaje de texto en formato JSON.
@@ -50,8 +51,7 @@ func ConfigurarLogger(nombreArchivo string) {
 	log.Println("Logger configurado correctamente")
 }
 
-
-func LevantarServidorHTTP(nombreModulo string,puerto int, mux *http.ServeMux) {
+func LevantarServidorHTTP(nombreModulo string, puerto int, mux *http.ServeMux) {
 	go func() {
 		log.Printf("%s escuchando en el puerto %d\n", nombreModulo, puerto)
 		if err := http.ListenAndServe(":"+strconv.Itoa(puerto), mux); err != nil {
@@ -131,4 +131,22 @@ func EnviarHandshake(ip string, puerto int, handshake Handshake) error {
 
 	log.Printf("respuesta del servidor: %s", resp.Status)
 	return nil
+}
+
+func RecibirHandshake(w http.ResponseWriter, r *http.Request) {
+	var handshake Handshake
+	err := json.NewDecoder(r.Body).Decode(&handshake)
+	if err != nil {
+		log.Printf("Error al decodificar handshake: %s", err.Error())
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte("Error al decodificar handshake"))
+		return
+	}
+
+	log.Printf("Handshake recibido:\nNombre: %s\nIP: %s\nPuerto: %d\n", handshake.Identificador, handshake.IP, handshake.Puerto)
+
+	// Acá se podría guardar el módulo en una lista de conexiones activas, etc.
+
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("Handshake OK"))
 }

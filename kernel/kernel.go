@@ -6,15 +6,13 @@ import (
 	// "strconv"
 
 	"github.com/sisoputnfrba/tp-golang/kernel/utils"
+	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
 func main() {
-	utils.ConfigurarLogger()
-	//utils.InicializarConfiguracion()
-	utils.IniciarServidor()
-	// go func() {
-	utils.EnviarMensajeMemoria()
-	// }()
+	connectionUtils.ConfigurarLogger("logsKernel.log")
 
-	//select {}
+	utils.IniciarServidor()
+
+	utils.EnviarMensajeMemoria()
 }
