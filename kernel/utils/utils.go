@@ -18,7 +18,8 @@ import (
 
 // ---------------CONSTANTES---------------
 const (
-	ESTADO_NEW = iota
+	ESTADO_SIN_INICIALIZAR = iota
+	ESTADO_NEW
 	ESTADO_READY
 	ESTADO_EXECUTE
 	ESTADO_BLOCKED
@@ -26,18 +27,20 @@ const (
 	ESTADO_SUSP_BLOCKED
 	ESTADO_EXIT
 )
-const TOTAL_ESTADOS = 7
+const TOTAL_ESTADOS = 8
 
 // ---------------ESTRUCTURAS---------------
 type Proceso struct {
-	PCB     PCB
-	Tamanio int
+	Pcb     PCB    `json:"pcb"`
+	Tamanio int    `json:"tamanio"`
+	Path  string `json:"path"`
 }
 type PCB struct {
 	Pid     int                `json:"pid"`
 	Pc      int                `json:"pcb"`
 	Mtiempo [TOTAL_ESTADOS]int `json:"mt"`
 	Mestado [TOTAL_ESTADOS]int `json:"me"`
+	TiempoEstado int64
 }
 type HandshakeMemoria struct {
 	PID     int    `json:"pid"`
@@ -73,7 +76,7 @@ type ProcesoIo struct {
 // puede haber problemas de sincronizacion
 type ColaProcesos struct {
 	mutex    sync.Mutex
-	procesos []*PCB
+	procesos []*Proceso
 }
 
 // ---------------VARIABLES---------------
@@ -109,24 +112,116 @@ func ProcesoInicial() { // No esta terminada
 	tamanioStr := os.Args[2]
 
 	// El tamaño lo guardamos como string, entonces lo convertimos a entero
-	tamanio, err := strconv.Atoi(tamanioStr)
+	tamanioarchivo, err := strconv.Atoi(tamanioStr)
 	if err != nil {
 		log.Fatalf("Tamaño Invalido:%s", err)
 		os.Exit(1)
 	}
 	//Creamos e inicializamos el primer proceso
-	primerproceso := CrearPCB()
+	primerproceso := CrearProceso()
 
-	if !RealizarHandshakeMemoria(primerproceso.Pid, tamanio, archivo) {
+	if !RealizarHandshakeMemoria(primerproceso) {
 		log.Fatal("Memoria no tiene suficientes recursos")
 		os.Exit(1)
 	}
-	log.Printf("Proceso inicial aceptado")
+	ColasEstados[ESTADO_NEW].Encolar(primerproceso)
 
+}
+// ---------------PROCESOS---------------
+func InicializarLargoPlazo() {
+	ConfigKernel := globals.ClientConfig()
+	if ConfigKernel == nil{
+		log.Fatalf("Error al inicializar configuracion")
+	}
+	switch ConfigKernel.ReadyIngressAlgorithm {
+	case "FIFO":
+		go InicializarFIFO()
+	case "PMCP":
+		go EjecutarPMCP()
+	default:
+		log.Printf("Algoritmo de planificación no válido: %s", ConfigKernel.ReadyIngressAlgorithm)
+		}
+} 
+
+func InicializarFIFO(){ //Pregunto si esta vacia
+	for{
+	if !ColasEstados[ESTADO_NEW].EstaVacia(){
+		ColasEstados[ESTADO_NEW].mutex.Lock()
+		proceso := ColasEstados[ESTADO_NEW].ObtenerPrimero()
+		ColasEsados[ESTADO_NEW].mutex.Unlock()
+		//Si esta vacia entonces pregunto a memoria
+		if RealizarHandshakeMemoria(*proceso) {
+			// Habria que implementar calcularDuracion
+			// Todavia no se me ocurre desde cuando podemos contabilizar en NEW
+			duracion :=calcularDuracion(proceso.Pcb.TiempoEstado)
+			ActualizarMetricas(&proceso.Pcb,ESTADO_NEW,duracion)
+			
+			ColasEstados[ESTADO_READY].mutex.Lock()
+			ColasEstados[ESTADO_READY].Encolar(proceso)	
+			ColasEstados[ESTADO_READY].mutex.Unlock()		
+		}else 
+		{	log.Pritnln("No hay memoria disponible, esperando la finalizacion de un proceso")
+			<-notificarProceso  //Esto es un canal
+			//Tiene que volver a esperar, supongo que vamos a tener que 
+			// Hacer una espera bloqueante, que verifique si finalizo un proceso
+			// En caso de que finalizo tiene que volver a hacer todo lo de arriba
+		}
+	}
+	}
+}
+func CrearProceso (path string,tamanio int) *Proceso{
+	proceso := Proceso{
+		PCB : CrearPCB(),
+		Tamanio : tamanio,
+		Path : path,
+	}
+	ColasEstados[ESTADO_NEW].mutex.Lock()
+	ColasEstados[ESTADO_NEW].Encolar(proceso)
+	ColasEstados[ESTADO_NEW].mutex.Unlock()
+return proceso
+}
+// ---------------COLAS---------------
+var ColasEstados = make(map[int]*ColaProcesos)
+
+// Esto lo que hace es asociar a cada estado una cola, vamos a tener una cola por estado
+func InitColas() {
+	ColasEstados[ESTADO_SIN_INICIALIZAR] = &ColaProcesos{}
+	ColasEstados[ESTADO_NEW] = &ColaProcesos{}
+	ColasEstados[ESTADO_READY] = &ColaProcesos{}
+	ColasEstados[ESTADO_BLOCKED] = &ColaProcesos{}
+	ColasEstados[ESTADO_SUSP_READY] = &ColaProcesos{}
+	ColasEstados[ESTADO_SUSP_BLOCKED] = &ColaProcesos{}
+	ColasEstados[ESTADO_EXIT] = &ColaProcesos{}
+}
+
+// Funcion de encolar con mutex incluido
+func (cola *ColaProcesos) Encolar(proceso *Proceso) {
+	cola.mutex.Lock()
+	defer cola.mutex.Unlock()
+	cola.procesos = append(cola.procesos, proceso)
+}
+
+// Funcion de desencolar con mutex incluido
+func (cola *ColaProcesos) Desencolar() *Proceso {
+	cola.mutex.Lock()
+	defer cola.mutex.Unlock()
+	if len(cola.procesos) == 0 {
+		return nil
+	}
+	primero := cola.procesos[0]
+	cola.procesos = cola.procesos[1:]
+	return primero
+}
+
+// Funcion de verificar si la cola esta vacia con mutex incluido
+func (cola *ColaProcesos) EstaVacia() bool {
+	cola.mutex.Lock()
+	defer cola.mutex.Unlock()
+	return len(cola.procesos) == 0
 }
 
 // ---------------MEMORIA---------------
-func EnviarHandshakeMemoria(ip string, puerto int, handshake HandshakeMemoria) error {
+func EnviarHandshakeMemoria(ip string, puerto int, handshake Proceso) error {
 	body, err := json.Marshal(handshake)
 	if err != nil {
 		log.Printf("error codificando handshake: %s", err.Error())
@@ -149,15 +244,10 @@ func EnviarHandshakeMemoria(ip string, puerto int, handshake HandshakeMemoria) e
 	log.Printf("respuesta del servidor: %s", resp.Status)
 	return nil
 }
-func RealizarHandshakeMemoria(pid int, tamanio_proceso int, archivo_pseudocodigo string) bool {
-	handshake := HandshakeMemoria{
-		PID:     pid,
-		Tamanio: tamanio_proceso,
-		Archivo: archivo_pseudocodigo,
-	}
+func RealizarHandshakeMemoria(pcb PCB, tamanio int ) bool {
 
 	log.Println("Enviando handshake a Memoria...")
-	if err := EnviarHandshakeMemoria(globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory, handshake); err != nil {
+	if err := EnviarHandshakeMemoria(globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory, proceso); err != nil {
 		log.Fatalf("Error enviando handshake: %s", err)
 		return false
 	}
@@ -174,9 +264,7 @@ func RecibirHandshakeIo(w http.ResponseWriter, r *http.Request) {
 
 	var handshake HandshakeIo
 	if err := json.NewDecoder(r.Body).Decode(&handshake); err != nil {
-		log.Printf("Error al decodificar handshake: %s", err.Error())
-		http.Error(w, "Error al decodificar handshake", http.StatusBadRequest)
-		return
+		log.Printf("Error al decodificar handshake: %s", err.
 	}
 
 	log.Printf("Dispositivo recibido:\nNombre: %s\nIP: %s\nPuerto: %d\n", handshake.Nombre, handshake.IP, handshake.Puerto)
@@ -318,54 +406,26 @@ func AgregarABloqueados(nombre string, proceso ProcesoIo) {
 	}
 }
 
-// ---------------COLAS---------------
-var ColasEstados = make(map[int]*ColaProcesos)
-
-// Esto lo que hace es asociar a cada estado una cola, vamos a tener una cola por estado
-func InitColas() {
-	ColasEstados[ESTADO_NEW] = &ColaProcesos{}
-	ColasEstados[ESTADO_READY] = &ColaProcesos{}
-	ColasEstados[ESTADO_BLOCKED] = &ColaProcesos{}
-	ColasEstados[ESTADO_SUSP_READY] = &ColaProcesos{}
-	ColasEstados[ESTADO_SUSP_BLOCKED] = &ColaProcesos{}
-	ColasEstados[ESTADO_EXIT] = &ColaProcesos{}
-}
-
-// Funcion de encolar con mutex incluido
-func (cola *ColaProcesos) Encolar(pcb *PCB) {
-	cola.mutex.Lock()
-	defer cola.mutex.Unlock()
-	cola.procesos = append(cola.procesos, pcb)
-}
-
-// Funcion de desencolar con mutex incluido
-func (cola *ColaProcesos) Desencolar() *PCB {
-	cola.mutex.Lock()
-	defer cola.mutex.Unlock()
-	if len(cola.procesos) == 0 {
-		return nil
-	}
-	primero := cola.procesos[0]
-	cola.procesos = cola.procesos[1:]
-	return primero
-}
-
-// Funcion de verificar si la cola esta vacia con mutex incluido
-func (cola *ColaProcesos) EstaVacia() bool {
-	cola.mutex.Lock()
-	defer cola.mutex.Unlock()
-	return len(cola.procesos) == 0
-}
 
 // ---------------INIT_PROC---------------
 func INIT_PROC(archivo_pseudocodigo string, tamanio int) {
-	nuevoPCB := CrearPCB()
-	if !RealizarHandshakeMemoria(nuevoPCB.Pid, tamanio, archivo_pseudocodigo) {
-		log.Printf("Memoria no tiene recursos para el proceso %d", nuevoPCB.Pid)
-		os.Exit(1)
+	nuevoProceso := Proceso{
+		Pcb:     CrearPCB(),
+		Tamanio: tamanio,
+		Path:  archivo_pseudocodigo,
 	}
-	ColasEstados[ESTADO_NEW].Encolar(nuevoPCB)
-	log.Printf("## (<PID:%d>) - Se crea el proceso - Estado: NEW ", nuevoPCB.Pid) //Encolamos en la cola de estados NEW
+	log.Printf("## (<PID:%d>) - Solicito syscall: <INIT_PROC>", nuevoProceso.Pcb.Pid)
+	InicializarProceso(nuevoProceso)
+
+}
+func InicializarProceso(proceso Proceso) bool {
+	go func ()  {
+		if !ColasEstados[ESTADO_NEW].EstaVacia(){
+			log.Printf("")
+		}
+	}
+	return true
+
 }
 func GenerarPID() int {
 	pidMutex.Lock()
@@ -373,8 +433,8 @@ func GenerarPID() int {
 	nextPID++
 	return nextPID
 }
-func CrearPCB() *PCB {
-	return &PCB{
+func CrearPCB() PCB {
+	return PCB{
 		Pid:     GenerarPID(),
 		Pc:      0,
 		Mtiempo: [TOTAL_ESTADOS]int{},
@@ -402,16 +462,6 @@ func ActualizarMetricas(pcbAActualizar *PCB, estado int, duracionMs int) {
 	pcbAActualizar.Mestado[estado]++
 }
 
-//	func LoguearMetricas(pcbALogear *PCB) {
-//		log.Printf("## (<PID %d>) -Metricas de estado: ", pcbALogear.Pid)
-//		log.Printf("NEW (NEW_COUNT) %d (NEW_TIME) %d ms", pcbALogear.Mestado[ESTADO_NEW], pcbALogear.Mtiempo[ESTADO_NEW])
-//		log.Printf("READY (READY_COUNT) %d (READY_TIME) %d ms", pcbALogear.Mestado[ESTADO_READY], pcbALogear.Mtiempo[ESTADO_READY])
-//		log.Printf("EXECUTE (EXECUTE_COUNT) %d (EXECUTE_TIME) %d ms", pcbALogear.Mestado[ESTADO_EXECUTE], pcbALogear.Mtiempo[ESTADO_EXECUTE])
-//		log.Printf("BLOCKED (BLOCKED_COUNT) %d (BLOCKED_TIME) %d ms", pcbALogear.Mestado[ESTADO_BLOCKED], pcbALogear.Mtiempo[ESTADO_BLOCKED])
-//		log.Printf("SUSP_READY (SUSP_READY_COUNT) %d (SUSP_READY_TIME) %d ms", pcbALogear.Mestado[ESTADO_SUSP_READY], pcbALogear.Mtiempo[ESTADO_SUSP_READY])
-//		log.Printf("SUSP_BLOCKED (SUSP_BLOCKED_COUNT) %d (SUSP_BLOCKED_TIME) %d ms", pcbALogear.Mestado[ESTADO_SUSP_BLOCKED], pcbALogear.Mtiempo[ESTADO_SUSP_BLOCKED])
-//		log.Printf("EXIT (EXIT_COUNT) %d (EXIT_TIME) %d ms", pcbALogear.Mestado[ESTADO_EXIT], pcbALogear.Mtiempo[ESTADO_EXIT])
-//	}
 func LoguearMetricas(pcbALogear *PCB) {
 	var nombresEstados = []string{
 
@@ -427,9 +477,6 @@ func LoguearMetricas(pcbALogear *PCB) {
 			pcbALogear.Mtiempo[i],
 		)
 	}
-}
-func CreacionProcesos() {
-	// Empezar
 }
 
 // ---------------OTROS---------------
