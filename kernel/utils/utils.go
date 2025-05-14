@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"time"
 
 	//"github.com/sisoputnfrba/tp-golang/kernel/dispositivos"
 	"github.com/sisoputnfrba/tp-golang/kernel/globals"
@@ -33,14 +34,15 @@ const TOTAL_ESTADOS = 8
 type Proceso struct {
 	Pcb     PCB    `json:"pcb"`
 	Tamanio int    `json:"tamanio"`
-	Path  string `json:"path"`
+	Path    string `json:"path"`
 }
 type PCB struct {
-	Pid     int                `json:"pid"`
-	Pc      int                `json:"pcb"`
-	Mtiempo [TOTAL_ESTADOS]int `json:"mt"`
-	Mestado [TOTAL_ESTADOS]int `json:"me"`
-	TiempoEstado int64
+	Pid                 int                `json:"pid"`
+	Pc                  int                `json:"pcb"`
+	Mtiempo             [TOTAL_ESTADOS]int `json:"mt"`
+	Mestado             [TOTAL_ESTADOS]int `json:"me"`
+	TiempoEstado        int64
+	TiempoEntradaEstado time.Time
 }
 type HandshakeMemoria struct {
 	PID     int    `json:"pid"`
@@ -89,6 +91,10 @@ var (
 	pidMutex sync.Mutex
 )
 
+var memoriaDisponible = make(chan struct{}, 1) //Usamos un canal con buffer 1 para no bloquear al emisor si ya hay un aviso pendiente
+
+var nuevoProcesoEnNew = make(chan struct{}, 100) //100 señales en buffer (habria que ver que numero conviene)
+
 // ---------------CONFIGURACIONES---------------
 func ConfigurarLogger() {
 	logFile, err := os.OpenFile("logsKernel.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
@@ -118,7 +124,7 @@ func ProcesoInicial() { // No esta terminada
 		os.Exit(1)
 	}
 	//Creamos e inicializamos el primer proceso
-	primerproceso := CrearProceso()
+	primerproceso := CrearProceso(archivo, tamanioarchivo)
 
 	if !RealizarHandshakeMemoria(primerproceso) {
 		log.Fatal("Memoria no tiene suficientes recursos")
@@ -127,59 +133,100 @@ func ProcesoInicial() { // No esta terminada
 	ColasEstados[ESTADO_NEW].Encolar(primerproceso)
 
 }
+
 // ---------------PROCESOS---------------
 func InicializarLargoPlazo() {
-	ConfigKernel := globals.ClientConfig()
-	if ConfigKernel == nil{
+	ConfigKernel := globals.ClientConfig
+	if ConfigKernel == nil {
 		log.Fatalf("Error al inicializar configuracion")
 	}
 	switch ConfigKernel.ReadyIngressAlgorithm {
 	case "FIFO":
-		go InicializarFIFO()
+		go PlanificarConFIFO()
 	case "PMCP":
-		go EjecutarPMCP()
+		go PlanificarConPMCP()
 	default:
 		log.Printf("Algoritmo de planificación no válido: %s", ConfigKernel.ReadyIngressAlgorithm)
-		}
-} 
+	}
+}
 
-func InicializarFIFO(){ //Pregunto si esta vacia
-	for{
-	if !ColasEstados[ESTADO_NEW].EstaVacia(){
-		ColasEstados[ESTADO_NEW].mutex.Lock()
-		proceso := ColasEstados[ESTADO_NEW].ObtenerPrimero()
-		ColasEsados[ESTADO_NEW].mutex.Unlock()
-		//Si esta vacia entonces pregunto a memoria
-		if RealizarHandshakeMemoria(*proceso) {
-			// Habria que implementar calcularDuracion
-			// Todavia no se me ocurre desde cuando podemos contabilizar en NEW
-			duracion :=calcularDuracion(proceso.Pcb.TiempoEstado)
-			ActualizarMetricas(&proceso.Pcb,ESTADO_NEW,duracion)
-			
-			ColasEstados[ESTADO_READY].mutex.Lock()
-			ColasEstados[ESTADO_READY].Encolar(proceso)	
-			ColasEstados[ESTADO_READY].mutex.Unlock()		
-		}else 
-		{	log.Pritnln("No hay memoria disponible, esperando la finalizacion de un proceso")
-			<-notificarProceso  //Esto es un canal
-			//Tiene que volver a esperar, supongo que vamos a tener que 
-			// Hacer una espera bloqueante, que verifique si finalizo un proceso
-			// En caso de que finalizo tiene que volver a hacer todo lo de arriba
+func PlanificarConFIFO() {
+	go func() {
+		for {
+			<-memoriaDisponible // Espera hasta que Memoria libere espacio
+
+			log.Println("Memoria liberó espacio, buscando proceso en NEW...")
+
+			proceso := ColasEstados[ESTADO_NEW].PrimeroCola()
+			if RealizarHandshakeMemoria(proceso) {
+				// Medir duración en NEW antes de sacarlo
+				duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
+				ActualizarMetricas(&proceso.Pcb, ESTADO_NEW, int(duracion.Milliseconds()))
+
+				// Sacar de NEW y poner en READY
+				ColasEstados[ESTADO_NEW].Desencolar()
+				ColasEstados[ESTADO_READY].Encolar(proceso)
+
+				log.Printf("## (<PID:%d>) Pasa del estado NEW al estado READY", proceso.Pcb.Pid)
+			} else {
+				log.Printf("Memoria sigue sin espacio para el proceso <%d>, se vuelve a esperar...", proceso.Pcb.Pid)
+			}
 		}
-	}
-	}
+	}()
 }
-func CrearProceso (path string,tamanio int) *Proceso{
-	proceso := Proceso{
-		PCB : CrearPCB(),
-		Tamanio : tamanio,
-		Path : path,
-	}
-	ColasEstados[ESTADO_NEW].mutex.Lock()
-	ColasEstados[ESTADO_NEW].Encolar(proceso)
-	ColasEstados[ESTADO_NEW].mutex.Unlock()
-return proceso
+
+func PlanificarConPMCP() {
+	go func() {
+		for {
+			select {
+			case <-nuevoProcesoEnNew: //espera a que metan algo en NEW
+				ColasEstados[ESTADO_READY].mutex.Lock()                                                //quizas hay que usar otro tipo de semaforo para que no llegue a encolar otro antes de hacer esto
+				proceso := ColasEstados[ESTADO_NEW].procesos[len(ColasEstados[ESTADO_NEW].procesos)-1] //ultimo proceso encolado
+
+				if RealizarHandshakeMemoria(proceso) {
+					// Medir duración en NEW antes de sacarlo
+					duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
+					ActualizarMetricas(&proceso.Pcb, ESTADO_NEW, int(duracion.Milliseconds()))
+					// Sacar de NEW y poner en READY
+					ColasEstados[ESTADO_NEW].procesos = ColasEstados[ESTADO_NEW].procesos[:len(ColasEstados[ESTADO_NEW].procesos)-1]
+					ColasEstados[ESTADO_READY].mutex.Unlock()
+
+					ColasEstados[ESTADO_READY].Encolar(proceso)
+					log.Printf("## (<PID:%d>) Pasa del estado NEW al estado READY", proceso.Pcb.Pid)
+				} else {
+					ColasEstados[ESTADO_NEW].mutex.Unlock()
+					log.Printf("Memoria no tiene espacio para el proceso <%d>. Queda en NEW.", proceso.Pcb.Pid)
+				}
+			case <-memoriaDisponible: // Espera hasta que Memoria libere espacio
+
+				log.Println("Memoria liberó espacio, buscando proceso en NEW...")
+				ColasEstados[ESTADO_NEW].mutex.Lock()
+				procesoMenor := ColasEstados[ESTADO_NEW].ProcesoMenorTamanio()
+				if RealizarHandshakeMemoria(procesoMenor) {
+					duracion := time.Since(procesoMenor.Pcb.TiempoEntradaEstado)
+					ActualizarMetricas(&procesoMenor.Pcb, ESTADO_NEW, int(duracion.Milliseconds()))
+					proceso := ColasEstados[ESTADO_NEW].DesencolarMenorTamanio()
+					ColasEstados[ESTADO_NEW].mutex.Unlock()
+					log.Printf("## (<PID:%d>) Pasa del estado NEW al estado READY", proceso.Pcb.Pid)
+					ColasEstados[ESTADO_READY].Encolar(proceso)
+				} else {
+					ColasEstados[ESTADO_NEW].mutex.Unlock()
+					log.Println("Memoria sigue sin espacio suficiente.")
+				}
+			}
+		}
+	}()
 }
+
+func CrearProceso(path string, tamanio int) *Proceso {
+	proceso := &Proceso{
+		Pcb:     CrearPCB(),
+		Tamanio: tamanio,
+		Path:    path,
+	}
+	return proceso
+}
+
 // ---------------COLAS---------------
 var ColasEstados = make(map[int]*ColaProcesos)
 
@@ -198,6 +245,7 @@ func InitColas() {
 func (cola *ColaProcesos) Encolar(proceso *Proceso) {
 	cola.mutex.Lock()
 	defer cola.mutex.Unlock()
+	proceso.Pcb.TiempoEntradaEstado = time.Now()
 	cola.procesos = append(cola.procesos, proceso)
 }
 
@@ -209,8 +257,57 @@ func (cola *ColaProcesos) Desencolar() *Proceso {
 		return nil
 	}
 	primero := cola.procesos[0]
+	cola.procesos[0] = nil
 	cola.procesos = cola.procesos[1:]
 	return primero
+}
+
+func (cola *ColaProcesos) DesencolarMenorTamanio() *Proceso {
+	cola.mutex.Lock()
+	defer cola.mutex.Unlock()
+
+	if len(cola.procesos) == 0 {
+		return nil
+	}
+
+	// Buscar índice del proceso con menor tamaño y desencolarlo
+	indiceMenor := 0
+	for i, procesoMenor := range cola.procesos {
+		if procesoMenor.Tamanio < cola.procesos[indiceMenor].Tamanio {
+			indiceMenor = i
+		}
+	}
+	proceso := cola.procesos[indiceMenor]
+	cola.procesos = append(cola.procesos[:indiceMenor], cola.procesos[indiceMenor+1:]...)
+	return proceso
+}
+
+func (cola *ColaProcesos) ProcesoMenorTamanio() *Proceso {
+	cola.mutex.Lock()
+	defer cola.mutex.Unlock()
+
+	if len(cola.procesos) == 0 {
+		return nil
+	}
+	// Buscar índice del proceso con menor tamaño y desencolarlo
+	indiceMenor := 0
+	for i, procesoMenor := range cola.procesos {
+		if procesoMenor.Tamanio < cola.procesos[indiceMenor].Tamanio {
+			indiceMenor = i
+		}
+	}
+	procesoMenor := cola.procesos[indiceMenor]
+	return procesoMenor
+}
+
+// devuelve el primero de la cola con mutex incluido
+func (cola *ColaProcesos) PrimeroCola() *Proceso {
+	cola.mutex.Lock()
+	defer cola.mutex.Unlock()
+	if len(cola.procesos) == 0 {
+		return nil
+	}
+	return cola.procesos[0]
 }
 
 // Funcion de verificar si la cola esta vacia con mutex incluido
@@ -221,7 +318,7 @@ func (cola *ColaProcesos) EstaVacia() bool {
 }
 
 // ---------------MEMORIA---------------
-func EnviarHandshakeMemoria(ip string, puerto int, handshake Proceso) error {
+func EnviarHandshakeMemoria(ip string, puerto int, handshake *Proceso) error {
 	body, err := json.Marshal(handshake)
 	if err != nil {
 		log.Printf("error codificando handshake: %s", err.Error())
@@ -244,7 +341,8 @@ func EnviarHandshakeMemoria(ip string, puerto int, handshake Proceso) error {
 	log.Printf("respuesta del servidor: %s", resp.Status)
 	return nil
 }
-func RealizarHandshakeMemoria(pcb PCB, tamanio int ) bool {
+
+func RealizarHandshakeMemoria(proceso *Proceso) bool {
 
 	log.Println("Enviando handshake a Memoria...")
 	if err := EnviarHandshakeMemoria(globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory, proceso); err != nil {
@@ -252,6 +350,15 @@ func RealizarHandshakeMemoria(pcb PCB, tamanio int ) bool {
 		return false
 	}
 	return true
+}
+
+func LiberacionMemoriaHandler(w http.ResponseWriter, r *http.Request) {
+	log.Println("Señal de Memoria: espacio liberado")
+	select {
+	case memoriaDisponible <- struct{}{}:
+	default:
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 // ---------------IO---------------
@@ -264,7 +371,7 @@ func RecibirHandshakeIo(w http.ResponseWriter, r *http.Request) {
 
 	var handshake HandshakeIo
 	if err := json.NewDecoder(r.Body).Decode(&handshake); err != nil {
-		log.Printf("Error al decodificar handshake: %s", err.
+		log.Printf("Error al decodificar handshake: %s", err)
 	}
 
 	log.Printf("Dispositivo recibido:\nNombre: %s\nIP: %s\nPuerto: %d\n", handshake.Nombre, handshake.IP, handshake.Puerto)
@@ -344,9 +451,11 @@ func Liberar(nombre string) {
 		io.Ocupado = false
 	}
 }
+
+// Syscall
 func IO(nombreIO string, duracionMs int) {
 	if !Existe(nombreIO) {
-		fmt.Printf("IO %s no existe. Enviando proceso %d a EXIT.\n", nombreIO, pid)
+		fmt.Printf("IO %s no existe. Enviando proceso a EXIT.\n", nombreIO)
 		//aca hay que mandar a exit el proceso
 		return
 	}
@@ -354,11 +463,11 @@ func IO(nombreIO string, duracionMs int) {
 	io := Obtener(nombreIO)
 
 	if io.Ocupado {
-		fmt.Printf("IO %s ocupado. Bloqueando proceso %d.\n", nombreIO, pid)
+		fmt.Printf("IO %s ocupado. Bloqueando proceso.\n", nombreIO)
 		//aca hay que bloquear el proceso
-		AgregarABloqueados(nombreIO, pid)
+		//AgregarABloqueados(nombreIO, pid)
 	} else {
-		fmt.Printf("IO %s libre. Enviando proceso %d al módulo.\n", nombreIO, pid)
+		fmt.Printf("IO %s libre. Enviando proceso al módulo.\n", nombreIO)
 		Ocupar(nombreIO)
 		//aca hay que enviar el PID y la duracion a IO
 	}
@@ -406,27 +515,43 @@ func AgregarABloqueados(nombre string, proceso ProcesoIo) {
 	}
 }
 
+func EnviarMensajeMemoria() //??
 
 // ---------------INIT_PROC---------------
 func INIT_PROC(archivo_pseudocodigo string, tamanio int) {
-	nuevoProceso := Proceso{
-		Pcb:     CrearPCB(),
-		Tamanio: tamanio,
-		Path:  archivo_pseudocodigo,
-	}
+	nuevoProceso := CrearProceso(archivo_pseudocodigo, tamanio)
 	log.Printf("## (<PID:%d>) - Solicito syscall: <INIT_PROC>", nuevoProceso.Pcb.Pid)
-	InicializarProceso(nuevoProceso)
+	log.Printf("## (<PID:%d>) Se crea el proceso - Estado: NEW", nuevoProceso.Pcb.Pid)
+	if ColasEstados[ESTADO_NEW].EstaVacia() {
+		for {
+			// Preguntar para pasar a ready
+			if RealizarHandshakeMemoria(nuevoProceso) {
+				log.Printf("Proceso <%d> aceptado por Memoria", nuevoProceso.Pcb.Pid)
 
-}
-func InicializarProceso(proceso Proceso) bool {
-	go func ()  {
-		if !ColasEstados[ESTADO_NEW].EstaVacia(){
-			log.Printf("")
+				ColasEstados[ESTADO_READY].mutex.Lock()
+				ColasEstados[ESTADO_READY].Encolar(nuevoProceso)
+				ColasEstados[ESTADO_READY].mutex.Unlock()
+
+				log.Printf("## (<PID:%d>) Pasa del estado NEW al estado READY", nuevoProceso.Pcb.Pid)
+				break
+
+			} else {
+				log.Printf("Memoria no tiene espacio para el proceso <%d>. Esperando liberación...", nuevoProceso.Pcb.Pid)
+				<-memoriaDisponible // Espera bloqueante
+				log.Println("Señal recibida: Memoria liberó espacio.")
+			}
 		}
+	} else {
+		ColasEstados[ESTADO_NEW].mutex.Lock()
+		ColasEstados[ESTADO_NEW].Encolar(nuevoProceso)
+		select { // Avisar que hay un nuevo proceso en NEW para PMCP
+		case nuevoProcesoEnNew <- struct{}{}:
+		default:
+		}
+		ColasEstados[ESTADO_NEW].mutex.Unlock()
 	}
-	return true
-
 }
+
 func GenerarPID() int {
 	pidMutex.Lock()
 	defer pidMutex.Unlock()
@@ -491,6 +616,7 @@ func IniciarServidor() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mensaje", connectionUtils.RecibirMensaje)
+	mux.HandleFunc("/memoria/liberada", LiberacionMemoriaHandler)
 	log.Printf("Kernel iniciado ")
 
 	go func() {
