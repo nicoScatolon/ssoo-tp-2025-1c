@@ -17,16 +17,16 @@ type SolicitudIO struct {
 }
 
 func Log(level string, msg string) {
-	if globals.ClientConfig.LogLevel == "DEBUG" || level == "INFO" {
+	if globals.ConfigIO.LogLevel == "DEBUG" || level == "INFO" {
 		log.Println(msg)
 	}
 }
 
 // Inicializar configuración de IO
-func InicializarIO(configPath string) {
+func InicializarIO() {
 	connectionUtils.ConfigurarLogger("logsIO.log")
-	globals.ClientConfig = &globals.Config{}
-	err := connectionUtils.IniciarConfiguracion(configPath, globals.ClientConfig)
+	globals.ConfigIO = &globals.Config{}
+	err := connectionUtils.IniciarConfiguracion("configsIO/config.json", globals.ConfigIO)
 	if err != nil {
 		log.Fatalf("No se pudo cargar la configuración: %s", err.Error())
 	}
@@ -36,12 +36,12 @@ func InicializarIO(configPath string) {
 func RealizarHandshake(nombre string) {
 	handshake := connectionUtils.Handshake{
 		Identificador: nombre,
-		IP:            globals.ClientConfig.IPIO,
-		Puerto:        globals.ClientConfig.PortIO,
+		IP:            globals.ConfigIO.IPIO,
+		Puerto:        globals.ConfigIO.PortIO,
 	}
 
 	log.Println("Enviando handshake al Kernel...")
-	if err := connectionUtils.EnviarHandshake(globals.ClientConfig.IPKernel, globals.ClientConfig.PortKernel, handshake); err != nil {
+	if err := connectionUtils.EnviarHandshake(globals.ConfigIO.IPKernel, globals.ConfigIO.PortKernel, handshake); err != nil {
 		log.Fatalf("Error enviando handshake: %s", err)
 	}
 }
@@ -72,7 +72,7 @@ func RecibirMensaje(w http.ResponseWriter, r *http.Request) {
 	Log("INFO", fmt.Sprintf("## PID: %d - Fin de IO", solicitud.PID))
 
 	// Notificación explícita al Kernel
-	if err := NotificarFinIO(globals.ClientConfig.IPKernel, globals.ClientConfig.PortKernel, solicitud.PID); err != nil {
+	if err := NotificarFinIO(globals.ConfigIO.IPKernel, globals.ConfigIO.PortKernel, solicitud.PID); err != nil {
 		log.Printf("Error notificando fin de IO al Kernel: %s", err)
 	}
 
