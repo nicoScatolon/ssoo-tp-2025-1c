@@ -2,17 +2,21 @@ package utils
 
 import (
 	//"bytes"
-	//"encoding/json"
+	"encoding/json"
 	"io"
 	"log"
     "bufio"
-    "fmt"
-	//"net/http"
+    // "fmt"
+	"time"
+	"net/http"
 	"os"
-	//	"github.com/sisoputnfrba/tp-golang/kernel/globals"
-	// "github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
+	"strconv"
+	"github.com/sisoputnfrba/tp-golang/memoria/globals" 
+	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
+
 )
 
+const TOTAL_ESTADOS = 8
 //============ Estructuras ===========================
 type Proceso struct {
 	Pcb     PCB    `json:"pcb"`
@@ -28,7 +32,7 @@ type PCB struct {
 	TiempoEntradaEstado time.Time
 }
 
-var  instruccionesProcesos[][]string
+
 
 //===========Memoria Sistema=========================
 
@@ -64,14 +68,16 @@ func LeerInstruccionesProceso(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Guardar instrucciones en la matriz global
-	instruccionesProcesos[infoProceso.Pcb.Pid] = instrucciones
+	globals.InstruccionesProcesos[infoProceso.Pcb.Pid] = instrucciones
 
-    log.Printf("Archivo cargado: PID %d, %d instrucciones", pid, len(instrucciones))
+    log.Printf("Archivo cargado: PID %d, %d instrucciones", infoProceso.Pcb.Pid, len(instrucciones))
 
 	w.WriteHeader(http.StatusOK)
 }
 
+func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request){
 
+}
 
 
 
