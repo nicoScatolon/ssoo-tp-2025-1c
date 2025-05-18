@@ -12,21 +12,10 @@ import (
 
 func main() {
 	utils.ConfigurarLogger()
+	utils.IniciarServidor()
 
-	globals.ClientConfig = &globals.Config{}
-	err := connectionUtils.IniciarConfiguracion("config/configMemoria.json", globals.ClientConfig)
+	http.HandleFunc("POST /handshake", utils.LeerArchivoDePseudocodigo) 
 
-	if err != nil {
-		log.Fatalf("No se pudo cargar la configuración: %s", err.Error())
-	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/mensaje", connectionUtils.RecibirMensaje)
-	log.Printf("Memoria iniciado ")
-	err = http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortMemory), mux)
-
-	if err != nil {
-		log.Fatalf("Error al conectarse con el servidor")
-	}
 
 }
