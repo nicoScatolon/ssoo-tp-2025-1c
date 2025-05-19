@@ -16,7 +16,9 @@ import (
 
 )
 
-const TOTAL_ESTADOS = 8
+const TOTAL_ESTADOS = 8 //se harcodea el valor (viene asi desde kernel)
+
+
 //============ Estructuras ===========================
 type Proceso struct {
 	Pcb     PCB    `json:"pcb"`
