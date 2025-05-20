@@ -7,11 +7,16 @@ import (
 
 	"github.com/sisoputnfrba/tp-golang/io/globals"
 	"github.com/sisoputnfrba/tp-golang/io/utils"
+	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
 func main() {
-	utils.InicializarIO("configsIO/config.json")
-
+	utils.ConfigurarLogger()
+	globals.ClientConfig = &globals.Config{}
+	err := connectionUtils.IniciarConfiguracion("configsIO/config.json", globals.ClientConfig)
+	if err != nil {
+		log.Fatalf("No se pudo cargar la configuración: %s", err.Error())
+	}
 	puerto := globals.ClientConfig.PortIO
 	
 	// Verificar que se haya pasado el nombre de la interfaz IO como argumento

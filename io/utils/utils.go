@@ -40,16 +40,6 @@ func Log(level string, msg string) {
     }
 }
 
-// Inicializar configuración de IO
-func InicializarIO(configPath string) {
-	ConfigurarLogger()
-	globals.ClientConfig = &globals.Config{}
-	err := connectionUtils.IniciarConfiguracion(configPath, globals.ClientConfig)
-	if err != nil {
-		log.Fatalf("No se pudo cargar la configuración: %s", err.Error())
-	}
-}
-
 func LevantarServidorHTTP(puerto int, mux *http.ServeMux) {
 	go func() {
 		if err := http.ListenAndServe(":"+strconv.Itoa(puerto), mux); err != nil {
