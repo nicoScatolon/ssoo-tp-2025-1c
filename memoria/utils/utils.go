@@ -78,17 +78,47 @@ func LeerInstruccionesProceso(w http.ResponseWriter, r *http.Request) {
 }
 
 func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request){
+	var peticion struct {
+		Pid            int `json:"pid"`
+		NroInstruccion int `json:"nroInstruccion"`
+	}
 
+	// Decodificar el JSON recibido
+	if err := json.NewDecoder(r.Body).Decode(&peticion); err != nil {
+		// Si el JSON no es válido o falta algún campo, responde con error(400)
+		http.Error(w, "Formato inválido", http.StatusBadRequest)
+		return
+	}
+
+	instrucciones, ok := globals.InstruccionesProcesos[peticion.Pid]
+	if !ok {
+		// Si el PID no existe en la matriz, responde con error(404)
+		http.Error(w, "PID no encontrado", http.StatusNotFound)
+		return
+	}
+
+	if peticion.NroInstruccion < 0 || peticion.NroInstruccion >= len(instrucciones) {
+		// Si el número de instrucción está fuera de rango, responde con error(400)
+		http.Error(w, "Número de instrucción fuera de rango", http.StatusBadRequest)
+		return
+	}
+
+	// Si todo está bien, devuelve la instrucción solicitada
+	instruccion := instrucciones[peticion.NroInstruccion]
+
+	// Responde con la instrucción en formato JSON
+	resp := map[string]string{"instruccion": instruccion}
+	json.NewEncoder(w).Encode(resp)
+
+	log.Printf("PID %d solicitó instrucción %d: %s", peticion.Pid, peticion.NroInstruccion, instruccion)
 }
 
-
-
-
-
-
-
-
-
+func ObtenerEspacioLibre(w http.ResponseWriter, r *http.Request) {
+	espacioLibre := 2048 // valor fijo mock
+	// implementar la lógica para calcular el espacio libre real
+	resp := map[string]int{"espacioLibre": espacioLibre}
+	json.NewEncoder(w).Encode(resp)
+}
 
 //========== Otros ===================================
 
