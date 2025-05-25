@@ -11,15 +11,14 @@ import (
 )
 
 func main() {
-	utils.InicializarIO("configsIO/config.json")
-
-	puerto := globals.ClientConfig.PortIO
-
 	// Verificar que se haya pasado el nombre de la interfaz IO como argumento
 	if len(os.Args) < 2 {
 		log.Fatalln("Debe indicar un nombre para la interfaz IO.")
 	}
 	nombreIO := os.Args[1]
+
+	utils.InicializarIO()
+	puerto := globals.ConfigIO.PortIO
 
 	log.Println("IO iniciado")
 

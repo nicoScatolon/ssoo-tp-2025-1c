@@ -32,8 +32,10 @@ var config *globals.Config
 // Iniciar configuración CPU
 func IniciarConfiguracionCPU() {
 	connectionUtils.ConfigurarLogger("cpu.log")
-	config = &globals.Config{}
-	err := connectionUtils.IniciarConfiguracion("./configsCPU/config.json", globals.ConfigCPU)
+	globals.ConfigCPU = &globals.Config{}
+	config = globals.ConfigCPU
+
+	err := connectionUtils.IniciarConfiguracion("./configsCPU/config.json", config)
 	if err != nil {
 		log.Fatalf("Error al cargar la configuración: %v", err)
 	}
