@@ -1,31 +1,18 @@
 package main
 
 import (
-	"log"
-	"net/http"
-	"strconv"
 
-	"github.com/sisoputnfrba/tp-golang/memoria/globals"
-	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
+	"net/http"
+	"github.com/sisoputnfrba/tp-golang/memoria/utils"
+
 )
 
 func main() {
-	connectionUtils.ConfigurarLogger("logsMemoria.log")
+	utils.ConfigurarLogger()
+	utils.IniciarServidor()
 
-	globals.ClientConfig = &globals.Config{}
-	err := connectionUtils.IniciarConfiguracion("config/configMemoria.json", globals.ClientConfig)
-
-	if err != nil {
-		log.Fatalf("No se pudo cargar la configuración: %s", err.Error())
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/mensaje", connectionUtils.RecibirMensaje)
-	log.Printf("Memoria iniciado ")
-	err = http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortMemory), mux)
-
-	if err != nil {
-		log.Fatalf("Error al conectarse con el servidor")
-	}
+	http.HandleFunc("POST /handshake", utils.LeerInstruccionesProceso) 
+	http.HandleFunc("/pedir-instruccion", utils.RecibirSolicitudDeIntruccionDeCPU)
+	http.HandleFunc("/espacio-libre", utils.ObtenerEspacioLibre)
 
 }

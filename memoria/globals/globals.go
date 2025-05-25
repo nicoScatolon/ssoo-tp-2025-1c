@@ -15,3 +15,4 @@ type Config struct {
 }
 
 var ClientConfig *Config
+var InstruccionesProcesos = make(map[int][]string)

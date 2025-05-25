@@ -8,4 +8,4 @@ type Config struct {
 	LogLevel	string `json:"log_level"`
 }
 
-var ConfigIO *Config
+var ClientConfig *Config
