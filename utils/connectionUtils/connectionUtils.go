@@ -2,13 +2,20 @@ package connectionUtils
 
 import (
 	"bytes"
-	//"io"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 )
+
+type Handshake struct {
+	Identificador string `json:"identificador"`
+	IP            string `json:"ip"`
+	Puerto        int    `json:"puerto"`
+}
 
 // Estructura simple para encapsular un mensaje de texto en formato JSON.
 type Mensaje struct {
@@ -30,6 +37,27 @@ func IniciarConfiguracion(filePath string, config interface{}) error {
 		return err
 	}
 	return nil
+}
+
+// ConfigurarLogger configura el logger para el módulo CPU
+func ConfigurarLogger(nombreArchivo string) {
+	logFile, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
+	if err != nil {
+		log.Fatalf("Error al configurar el logger: %v", err)
+	}
+
+	multiWriter := io.MultiWriter(os.Stdout, logFile)
+	log.SetOutput(multiWriter)
+	log.Println("Logger configurado correctamente")
+}
+
+func LevantarServidorHTTP(nombreModulo string, puerto int, mux *http.ServeMux) {
+	go func() {
+		log.Printf("%s escuchando en el puerto %d\n", nombreModulo, puerto)
+		if err := http.ListenAndServe(":"+strconv.Itoa(puerto), mux); err != nil {
+			log.Fatalf("Error al iniciar servidor HTTP: %s", err.Error())
+		}
+	}()
 }
 
 // RecibirMensaje es un handler HTTP para recibir mensajes JSON.
@@ -79,4 +107,46 @@ func EnviarMensaje(ip string, puerto int, mensajeTxt string) error {
 
 	log.Printf("respuesta del servidor: %s", resp.Status)
 	return nil
+}
+
+func EnviarHandshake(ip string, puerto int, handshake Handshake) error {
+	body, err := json.Marshal(handshake)
+	if err != nil {
+		log.Printf("error codificando handshake: %s", err.Error())
+		return err
+	}
+
+	url := fmt.Sprintf("http://%s:%d/handshake", ip, puerto)
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		log.Printf("error enviando handshake a ip:%s puerto:%d -> %s", ip, puerto, err.Error())
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("respuesta no exitosa del servidor: %s", resp.Status)
+		return fmt.Errorf("respuesta no exitosa: %s", resp.Status)
+	}
+
+	log.Printf("respuesta del servidor: %s", resp.Status)
+	return nil
+}
+
+func RecibirHandshake(w http.ResponseWriter, r *http.Request) {
+	var handshake Handshake
+	err := json.NewDecoder(r.Body).Decode(&handshake)
+	if err != nil {
+		log.Printf("Error al decodificar handshake: %s", err.Error())
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte("Error al decodificar handshake"))
+		return
+	}
+
+	log.Printf("Handshake recibido:\nNombre: %s\nIP: %s\nPuerto: %d\n", handshake.Identificador, handshake.IP, handshake.Puerto)
+
+	// Acá se podría guardar el módulo en una lista de conexiones activas, etc.
+
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("Handshake OK"))
 }

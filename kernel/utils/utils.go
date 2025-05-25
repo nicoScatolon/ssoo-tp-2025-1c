@@ -1,27 +1,13 @@
 package utils
 
 import (
-	//"bytes"
-	//"encoding/json"
-	//"fmt"
-	"io"
 	"log"
 	"net/http"
-	"os"
 	"strconv"
 
 	"github.com/sisoputnfrba/tp-golang/kernel/globals"
 	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
-
-func ConfigurarLogger() {
-	logFile, err := os.OpenFile("logsKernel.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
-	if err != nil {
-		panic(err)
-	}
-	mw := io.MultiWriter(os.Stdout, logFile)
-	log.SetOutput(mw)
-}
 
 func EnviarMensajeMemoria() {
 
@@ -45,6 +31,8 @@ func IniciarServidor() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mensaje", connectionUtils.RecibirMensaje)
+	mux.HandleFunc("/handshake", connectionUtils.RecibirHandshake)
+
 	log.Printf("Kernel iniciado ")
 
 	go func() {

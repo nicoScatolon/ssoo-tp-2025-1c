@@ -1,48 +1,36 @@
 package main
 
 import (
+	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 	"log"
 	"net/http"
-	"strconv"
+	"os"
 
 	"github.com/sisoputnfrba/tp-golang/io/globals"
 	"github.com/sisoputnfrba/tp-golang/io/utils"
-	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
 func main() {
-	// Configura el logger global para mostrar mensajes con el formato deseado.
-	utils.ConfigurarLogger()
-
-	// Inicializa la variable global de configuración como un struct vacío.
-	globals.ClientConfig = &globals.Config{}
-
-	// Carga la configuración desde un archivo JSON.
-	err := connectionUtils.IniciarConfiguracion("configsIO/config.json", globals.ClientConfig)
-	if err != nil {
-		log.Fatalf("No se pudo cargar la configuración: %s", err.Error())
+	// Verificar que se haya pasado el nombre de la interfaz IO como argumento
+	if len(os.Args) < 2 {
+		log.Fatalln("Debe indicar un nombre para la interfaz IO.")
 	}
+	nombreIO := os.Args[1]
 
-	puerto := globals.ClientConfig.PortIO
+	utils.InicializarIO()
+	puerto := globals.ConfigIO.PortIO
 
 	log.Println("IO iniciado")
 
-	// Crea un nuevo multiplexer HTTP (router de paths) para manejar las rutas.
+	// Crear un nuevo mux (multiplexer HTTP) para manejar las rutas
 	mux := http.NewServeMux()
 
-	// Registra una función que manejará las solicitudes que lleguen a "/mensaje".
-	mux.HandleFunc("/mensaje", connectionUtils.RecibirMensaje)
+	// Registrar la función para manejar la ruta "/mensaje"
+	mux.HandleFunc("/mensaje", utils.RecibirMensaje)
 
 	log.Printf("IO escuchando en puerto: %d", puerto)
 
-	//Se levanta el server en una GoRoutine (Averigurar como funciona y si está bien)
-	go func() {
-		if err :=
-			http.ListenAndServe(":"+strconv.Itoa(puerto), mux); err != nil {
-			log.Fatalf("Error al iniciar servidor HTTP: %s", err.Error())
-		}
-	}()
+	connectionUtils.LevantarServidorHTTP("IO", puerto, mux)
 
-	log.Println("Enviando Mensaje al Kernel...")
-	connectionUtils.EnviarMensaje(globals.ClientConfig.IPKernel, globals.ClientConfig.PortKernel, "Hola Kernel, Soy el Modulo de IO")
+	utils.RealizarHandshake(nombreIO)
 }
