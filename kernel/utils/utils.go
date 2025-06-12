@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -11,7 +14,10 @@ import (
 	"strconv"
 	"sync"
 	"time"
+	"sync"
+	"time"
 
+	//"github.com/sisoputnfrba/tp-golang/kernel/dispositivos"
 	//"github.com/sisoputnfrba/tp-golang/kernel/dispositivos"
 	"github.com/sisoputnfrba/tp-golang/kernel/globals"
 	connectionUtils "github.com/sisoputnfrba/tp-golang/utils/conexiones"
@@ -819,6 +825,7 @@ func IniciarServidor() {
 			log.Fatalf("Error al iniciar servidor HTTP: %s", err.Error())
 		}
 	}()
+	//EnviarMensajeMemoria()
 	//EnviarMensajeMemoria()
 	// err = http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortKernel), mux) // Funcion bloqueante, espera indefinidamente hasta que reciba un mensaje
 	// log.Fatalf("Error al iniciar servidor HTTP: %s", err.Error())
