@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/sisoputnfrba/tp-golang/cpu/globals"
 	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
-// ContextoEjecucion representa el estado actual de un proceso en ejecución
 type ContextoEjecucion struct {
 	PID int `json:"pid"`
 	PC  int `json:"pc"`
@@ -28,8 +28,27 @@ type Instruccion struct {
 }
 
 var config *globals.Config
+var tlb []EntradaTLB
+var cache []EntradaCache
+var tlbMu sync.Mutex
+var cacheMu sync.Mutex
+var punteroClock int
 
-// Iniciar configuración CPU
+type EntradaTLB struct {
+	PID       int
+	Pagina    int
+	Marco     int
+	Timestamp time.Time
+}
+
+type EntradaCache struct {
+	PID        int
+	Pagina     int
+	Contenido  string
+	Modificado bool
+	Referencia bool
+}
+
 func IniciarConfiguracionCPU() {
 	connectionUtils.ConfigurarLogger("cpu.log")
 	globals.ConfigCPU = &globals.Config{}
@@ -41,13 +60,11 @@ func IniciarConfiguracionCPU() {
 	}
 }
 
-
-// Realizar Handshake con el Kernel
 func RealizarHandshake(identificador string) {
 	handshake := connectionUtils.Handshake{
 		Identificador: identificador,
-		IP:     config.IPCpu,
-		Puerto: config.PuertoCPU,
+		IP:            config.IPCpu,
+		Puerto:        config.PuertoCPU,
 	}
 
 	log.Println("Enviando handshake al Kernel...")
@@ -56,8 +73,6 @@ func RealizarHandshake(identificador string) {
 	}
 }
 
-
-// Manejador de /dispatch - Recibe contexto de ejecución
 func HandleDispatch(w http.ResponseWriter, r *http.Request) {
 	var ctx ContextoEjecucion
 	err := json.NewDecoder(r.Body).Decode(&ctx)
@@ -67,13 +82,11 @@ func HandleDispatch(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("Recibido proceso PID: %d, PC: %d", ctx.PID, ctx.PC)
 
-	// Iniciar ciclo de ejecución en una goroutine
 	go EjecutarProceso(ctx)
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
 }
 
-// Ciclo principal de ejecución del proceso
 func EjecutarProceso(ctx ContextoEjecucion) {
 	for {
 		instr, err := FetchInstruccion(ctx)
@@ -81,7 +94,6 @@ func EjecutarProceso(ctx ContextoEjecucion) {
 			log.Println("Error al obtener instrucción:", err)
 			break
 		}
-
 		EjecutarInstruccion(instr, &ctx)
 
 		if CheckInterrupt(ctx.PID) {
@@ -91,13 +103,9 @@ func EjecutarProceso(ctx ContextoEjecucion) {
 	}
 }
 
-// Obtener instrucción desde Memoria
 func FetchInstruccion(ctx ContextoEjecucion) (*Instruccion, error) {
 	url := fmt.Sprintf("http://%s:%d/get-instruction", config.IPMemoria, config.PuertoMemoria)
-	body, _ := json.Marshal(map[string]int{
-		"pid": ctx.PID,
-		"pc":  ctx.PC,
-	})
+	body, _ := json.Marshal(map[string]int{"pid": ctx.PID, "pc": ctx.PC})
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
@@ -111,38 +119,153 @@ func FetchInstruccion(ctx ContextoEjecucion) (*Instruccion, error) {
 	return &instr, nil
 }
 
-// Decodifica y ejecuta la instrucción
 func EjecutarInstruccion(instr *Instruccion, ctx *ContextoEjecucion) {
 	switch instr.Tipo {
 	case "NOOP":
 		time.Sleep(100 * time.Millisecond)
 		ctx.PC++
+
 	case "READ":
-		direccionFisica := TraducirDireccionLogicaAFisica(ctx.PID, instr.Direccion)
-		valor := LeerMemoria(ctx.PID, direccionFisica, instr.Tamaño)
-		log.Printf("PID: %d - Acción: LEER - Dirección Física: %d - Valor: %s", ctx.PID, direccionFisica, valor)
+		dirFisica, pagina, err := TraducirDireccion(ctx.PID, instr.Direccion)
+		if err != nil {
+			log.Printf("Error en traducción MMU: %v", err)
+			return
+		}
+
+		var contenido string
+		if config.CacheEntries > 0 {
+			if val, hit := BuscarEnCache(ctx.PID, pagina); hit {
+				contenido = val
+			} else {
+				contenido = LeerMemoria(ctx.PID, dirFisica, instr.Tamaño)
+				AgregarACache(ctx.PID, pagina, contenido, false)
+			}
+		} else {
+			contenido = LeerMemoria(ctx.PID, dirFisica, instr.Tamaño)
+		}
+
+		log.Printf("PID: %d - Acción: LEER - Dirección Física: %d - Valor: %s", ctx.PID, dirFisica, contenido)
 		ctx.PC++
+
 	case "WRITE":
-		direccionFisica := TraducirDireccionLogicaAFisica(ctx.PID, instr.Direccion)
-		EscribirMemoria(ctx.PID, direccionFisica, instr.Valor)
-		log.Printf("PID: %d - Acción: ESCRIBIR - Dirección Física: %d - Valor: %s", ctx.PID, direccionFisica, instr.Valor)
+		dirFisica, pagina, err := TraducirDireccion(ctx.PID, instr.Direccion)
+		if err != nil {
+			log.Printf("Error en traducción MMU: %v", err)
+			return
+		}
+
+		if config.CacheEntries > 0 {
+			AgregarACache(ctx.PID, pagina, instr.Valor, true)
+		} else {
+			EscribirMemoria(ctx.PID, dirFisica, instr.Valor)
+		}
+
+		log.Printf("PID: %d - Acción: ESCRIBIR - Dirección Física: %d - Valor: %s", ctx.PID, dirFisica, instr.Valor)
 		ctx.PC++
+
 	case "GOTO":
-		ctx.PC = instr.Direccion // No incrementa PC
+		ctx.PC = instr.Direccion
+
 	case "IO", "INIT_PROC", "DUMP_MEMORY", "EXIT":
+		// Antes de salir, limpiamos TLB y Cache por PID si corresponde
+		LimpiarTLBPorPID(ctx.PID)
+		LimpiarCachePorPID(ctx.PID)
 		EnviarSyscallAlKernel(*ctx, instr)
 		return
+
 	default:
 		log.Printf("Instrucción desconocida: %s", instr.Tipo)
 	}
 }
 
-// Simulación de traducción de dirección lógica a física
-func TraducirDireccionLogicaAFisica(pid int, dirLogica int) int {
-	return dirLogica * 64 // ejemplo simple
+func TraducirDireccion(pid int, dirLogica int) (int, int, error) {
+	tamPagina := 64
+	cantEntradas := 4
+	niveles := 2
+
+	nroPagina := dirLogica / tamPagina
+	desplazamiento := dirLogica % tamPagina
+
+	tlbMu.Lock()
+	for i, entrada := range tlb {
+		if entrada.PID == pid && entrada.Pagina == nroPagina {
+			tlb[i].Timestamp = time.Now()
+			tlbMu.Unlock()
+			log.Printf("PID: %d - TLB HIT - Pagina: %d", pid, nroPagina)
+			return entrada.Marco*tamPagina + desplazamiento, nroPagina, nil
+		}
+	}
+	tlbMu.Unlock()
+	log.Printf("PID: %d - TLB MISS - Pagina: %d", pid, nroPagina)
+
+	// Simulación de consulta de marco
+	marco, err := ObtenerMarcoDesdeMemoria(pid, nroPagina, niveles, cantEntradas)
+	if err != nil {
+		return 0, nroPagina, err
+	}
+	log.Printf("PID: %d - OBTENER MARCO - Página: %d - Marco: %d", pid, nroPagina, marco)
+
+	AgregarTLB(pid, nroPagina, marco)
+	return marco*tamPagina + desplazamiento, nroPagina, nil
 }
 
-// Lectura de memoria
+func ObtenerMarcoDesdeMemoria(pid, pagina, niveles, entradas int) (int, error) {
+	url := fmt.Sprintf("http://%s:%d/get-frame", config.IPMemoria, config.PuertoMemoria)
+	body, _ := json.Marshal(map[string]int{
+		"pid":      pid,
+		"pagina":   pagina,
+		"niveles":  niveles,
+		"entradas": entradas,
+	})
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	var data map[string]int
+	err = json.NewDecoder(resp.Body).Decode(&data)
+	if err != nil {
+		return 0, err
+	}
+	return data["marco"], nil
+}
+
+func AgregarTLB(pid, pagina, marco int) {
+	tlbMu.Lock()
+	defer tlbMu.Unlock()
+
+	entrada := EntradaTLB{PID: pid, Pagina: pagina, Marco: marco, Timestamp: time.Now()}
+	if len(tlb) < config.TLBEntries {
+		tlb = append(tlb, entrada)
+		return
+	}
+
+	indice := 0
+	if config.TLBReplacement == "LRU" {
+		menor := time.Now()
+		for i, e := range tlb {
+			if e.Timestamp.Before(menor) {
+				indice = i
+				menor = e.Timestamp
+			}
+		}
+	}
+	tlb[indice] = entrada
+}
+
+func LimpiarTLBPorPID(pid int) {
+	tlbMu.Lock()
+	defer tlbMu.Unlock()
+	nuevaTLB := []EntradaTLB{}
+	for _, e := range tlb {
+		if e.PID != pid {
+			nuevaTLB = append(nuevaTLB, e)
+		}
+	}
+	tlb = nuevaTLB
+}
+
 func LeerMemoria(pid, dirFisica, tam int) string {
 	url := fmt.Sprintf("http://%s:%d/read", config.IPMemoria, config.PuertoMemoria)
 	body, _ := json.Marshal(map[string]interface{}{
@@ -158,7 +281,6 @@ func LeerMemoria(pid, dirFisica, tam int) string {
 	return result["data"]
 }
 
-// Escritura en memoria
 func EscribirMemoria(pid, dirFisica int, data string) {
 	url := fmt.Sprintf("http://%s:%d/write", config.IPMemoria, config.PuertoMemoria)
 	body, _ := json.Marshal(map[string]interface{}{
@@ -169,7 +291,6 @@ func EscribirMemoria(pid, dirFisica int, data string) {
 	http.Post(url, "application/json", bytes.NewBuffer(body))
 }
 
-// Enviar syscall al Kernel
 func EnviarSyscallAlKernel(ctx ContextoEjecucion, instr *Instruccion) {
 	url := fmt.Sprintf("http://%s:%d/syscall", config.IPKernel, config.PuertoKernel)
 	body, _ := json.Marshal(map[string]interface{}{
@@ -181,7 +302,6 @@ func EnviarSyscallAlKernel(ctx ContextoEjecucion, instr *Instruccion) {
 	http.Post(url, "application/json", bytes.NewBuffer(body))
 }
 
-// Verificar interrupciones
 func CheckInterrupt(pid int) bool {
 	select {
 	case <-time.After(100 * time.Millisecond):
@@ -189,7 +309,6 @@ func CheckInterrupt(pid int) bool {
 	}
 }
 
-// Enviar interrupción al Kernel
 func EnviarInterrupcionAlKernel(ctx ContextoEjecucion) {
 	url := fmt.Sprintf("http://%s:%d/interrupt", config.IPKernel, config.PuertoKernel)
 	body, _ := json.Marshal(map[string]int{
@@ -197,4 +316,78 @@ func EnviarInterrupcionAlKernel(ctx ContextoEjecucion) {
 		"pc":  ctx.PC,
 	})
 	http.Post(url, "application/json", bytes.NewBuffer(body))
+	log.Printf("## Llega interrupción al puerto Interrupt")
+}
+
+func BuscarEnCache(pid, pagina int) (string, bool) {
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+
+	for i := range cache {
+		if cache[i].PID == pid && cache[i].Pagina == pagina {
+			cache[i].Referencia = true
+			log.Printf("PID: %d - Cache Hit - Pagina: %d", pid, pagina)
+			return cache[i].Contenido, true
+		}
+	}
+	log.Printf("PID: %d - Cache Miss - Pagina: %d", pid, pagina)
+	return "", false
+}
+
+func AgregarACache(pid, pagina int, contenido string, modificado bool) {
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+
+	entrada := EntradaCache{
+		PID:        pid,
+		Pagina:     pagina,
+		Contenido:  contenido,
+		Modificado: modificado,
+		Referencia: true,
+	}
+
+	if len(cache) < config.CacheEntries {
+		cache = append(cache, entrada)
+		log.Printf("PID: %d - Cache Add - Pagina: %d", pid, pagina)
+		return
+	}
+
+	for {
+		v := &cache[punteroClock]
+		if config.CacheReplacement == "CLOCK" {
+			if !v.Referencia {
+				cache[punteroClock] = entrada
+				log.Printf("PID: %d - Cache Add - Pagina: %d", pid, pagina)
+				punteroClock = (punteroClock + 1) % config.CacheEntries
+				return
+			}
+			v.Referencia = false
+		} else if config.CacheReplacement == "CLOCK-M" {
+			if !v.Referencia && !v.Modificado {
+				cache[punteroClock] = entrada
+				log.Printf("PID: %d - Cache Add - Pagina: %d", pid, pagina)
+				punteroClock = (punteroClock + 1) % config.CacheEntries
+				return
+			}
+			v.Referencia = false
+		}
+
+		punteroClock = (punteroClock + 1) % config.CacheEntries
+	}
+}
+
+func LimpiarCachePorPID(pid int) {
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+
+	var nuevaCache []EntradaCache
+	for _, e := range cache {
+		if e.PID != pid {
+			nuevaCache = append(nuevaCache, e)
+		} else if e.Modificado {
+			// Simula actualización en Memoria
+			log.Printf("PID: %d - Memory Update - Página: %d - Frame: ?", e.PID, e.Pagina)
+		}
+	}
+	cache = nuevaCache
 }

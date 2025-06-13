@@ -10,24 +10,23 @@ import (
 	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
-
 func main() {
 	// Verificar que se haya pasado el identificador como argumento
 	if len(os.Args) < 2 {
 		log.Fatalln("Debe indicar un Identificador CPU.")
 	}
 	identificadorCPU := os.Args[1]
-	
+
 	utils.IniciarConfiguracionCPU()
 	puerto := globals.ConfigCPU.PuertoCPU
 
 	log.Println("CPU iniciado")
 
 	mux := http.NewServeMux()
-	
+
 	http.HandleFunc("/dispatch", utils.HandleDispatch)
-	
+
 	utils.RealizarHandshake(identificadorCPU)
-	
-	connectionUtils.LevantarServidorHTTP("CPU",puerto, mux)	
+
+	connectionUtils.LevantarServidorHTTP("CPU", puerto, mux)
 }
