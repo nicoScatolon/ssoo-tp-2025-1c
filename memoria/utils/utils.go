@@ -1,30 +1,38 @@
 package utils
 
 import (
-	//"bytes"
 	"encoding/json"
 	"io"
 	"log"
     "bufio"
-    // "fmt"
 	"time"
 	"net/http"
 	"os"
 	"strconv"
 	"github.com/sisoputnfrba/tp-golang/memoria/globals" 
 	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
-
 )
 
 const TOTAL_ESTADOS = 8 //se harcodea el valor (viene asi desde kernel)
 
 
 //============ Estructuras ===========================
-type Proceso struct {
-	Pcb     PCB    `json:"pcb"`
-	Tamanio int    `json:"tamanio"`
-	Path    string `json:"path"`
+
+type InfoProceso struct {
+	Pcb             PCB         `json:"pcb"`
+	Tamanio         int         `json:"tamanio"`
+	Path            string      `json:"path"`
+
 }
+type Proceso struct {
+	Pcb             PCB         `json:"pcb"`
+	Tamanio         int         `json:"tamanio"`
+	Path            string      `json:"path"`
+	TablaDePaginas  *TablaNivel // Raíz de la tabla de páginas
+	PaginasTotales  int         // Cantidad total de páginas que usa el proceso
+	PaginasEnSwap   map[int]int // página lógica -> offset en SWAP (si está suspendido)
+}
+
 type PCB struct {
 	Pid                 int                `json:"pid"`
 	Pc                  int                `json:"pcb"`
@@ -34,8 +42,52 @@ type PCB struct {
 	TiempoEntradaEstado time.Time
 }
 
+type EntradaTabla struct {
+	Presente    bool
+	Marco       int         // Si está presente, a qué marco apunta
+	Subtabla    *TablaNivel // nil si es el último nivel
+}
+
+type TablaNivel []EntradaTabla
 
 
+
+
+// Inicializa un nuevo proceso con su tabla de páginas multinivel y lo retorna
+func InicializarProceso(infoProceso InfoProceso, config globals.Config) Proceso {
+	numPaginas := (infoProceso.Tamanio + config.PageSize - 1) / config.PageSize // Redondea hacia arriba para obtener el número total de páginas
+	tabla := crearTabla(1, config.NumberOfLevels, config.EntriesPerPage)
+
+	proceso := Proceso{
+		Pcb:            infoProceso.Pcb,
+		Tamanio:        infoProceso.Tamanio,
+		Path:           infoProceso.Path,
+		TablaDePaginas: tabla,
+		PaginasTotales: numPaginas,
+		PaginasEnSwap:  make(map[int]int),
+	}
+	return proceso
+}
+
+// Crea recursivamente la tabla de páginas multinivel
+func crearTabla(nivelActual, nivelMax, entradas int) *TablaNivel {
+	tabla := make(TablaNivel, entradas)
+	for i := 0; i < entradas; i++ {
+		if nivelActual < nivelMax {
+			tabla[i] = EntradaTabla{
+				Presente: false,
+				Subtabla: crearTabla(nivelActual+1, nivelMax, entradas),
+			}
+		} else {
+			tabla[i] = EntradaTabla{
+				Presente: false,
+				Marco:    -1,
+				Subtabla: nil,
+			}
+		}
+	}
+	return &tabla
+}
 //===========Memoria Sistema=========================
 
 func LeerInstruccionesProceso(w http.ResponseWriter, r *http.Request) {
@@ -150,15 +202,3 @@ func IniciarServidor(){
 	}
 }
 
-
-
-
-
-
-
-// func InicializarConexion(){
-//     if globals.ClientConfig == nil {
-//         log.Fatal("No se puede establecer conexión, configuración no inicializada.")
-//     }
-// 	connectionUtils.EnviarMensaje(globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory, "Soy el Modulo de Kernel")
-// }
