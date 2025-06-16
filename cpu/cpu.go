@@ -17,6 +17,8 @@ func main() {
 	}
 	identificadorCPU := os.Args[1]
 
+	utils.ConfigurarLogger(identificadorCPU)
+
 	utils.IniciarConfiguracionCPU()
 	puerto := globals.ConfigCPU.PuertoCPU
 
