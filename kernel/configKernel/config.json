@@ -4,7 +4,7 @@
 	"ip_memory":"127.0.0.1",
 	"ip_kernel": "127.0.0.1",
 	"scheduler_algorithm":"FIFO", 
-	"ready_ingress_algorithm":"PMCP", 
+	"ready_ingress_algorithm":"FIFO", 
 	"alpha": 0.5,
 	"inital_estimate": 10000,
 	"suspension_time": 4500, 
