@@ -15,6 +15,96 @@ import (
 	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
+// --- Inicialización del Proceso ---
+func InicializarProceso(w http.ResponseWriter, r *http.Request) {
+	var info globals.InfoProceso
+
+	if err := json.NewDecoder(r.Body).Decode(&info); err != nil {
+		log.Printf("Error al decodificar JSON de inicialización: %s", err)
+		http.Error(w, "Error al decodificar JSON", http.StatusBadRequest)
+		return
+	}
+
+	ok := InicializarProcesoEnMemoria(info)
+	if !ok {
+		http.Error(w, "NO_OK", http.StatusConflict) // 409 indica "conflicto de recursos"
+		return
+	}
+
+	log.Printf("Proceso PID %d inicializado correctamente en memoria", info.Pcb.Pid)
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("OK"))
+}
+
+// InicializarProcesoEnMemoria realiza toda la logica de reserva de marcos, subtablas, etc.
+func InicializarProcesoEnMemoria(info globals.InfoProceso) bool {
+    // Validacion: asegurar estructuras inicializadas
+    if globals.MemoriaFisica == nil || globals.TotalFrames == 0 || len(globals.BitmapMarcos) == 0 {
+        log.Printf("[PID %d] Estructuras de memoria no inicializadas", info.Pcb.Pid)
+        return false
+    }
+    pid := info.Pcb.Pid
+    tamanio := info.Tamanio
+
+    paginasNecesarias, err := CalcularMarcosNecesarios(tamanio, globals.ClientConfig.PageSize)
+    if err != nil {
+        log.Printf("Error al calcular paginas: %s", err)
+        return false
+    }
+    marcosLibres := ContarMarcosLibres()
+
+    if marcosLibres < paginasNecesarias {
+        log.Printf("[PID %d] No hay marcos suficientes: necesita %d, hay %d", pid, paginasNecesarias, marcosLibres)
+        return false
+    }
+
+    tablaRaiz := make(globals.TablaNivel)
+    marcosReservados := make([]int, 0, paginasNecesarias)
+
+    for pagina := 0; pagina < paginasNecesarias; pagina++ {
+        marco, ok := ReservarMarcoLibre()
+        if !ok {
+            log.Printf("[PID %d] No se pudo reservar marco para pagina %d", pid, pagina)
+            liberarMarcos(marcosReservados)
+            return false
+        }
+
+        if pagina >= len(info.IndicesPorPagina) {
+            log.Printf("[PID %d] No hay indices suficientes para pagina %d", pid, pagina)
+            liberarMarcos(marcosReservados)
+            return false
+        }
+        indices := info.IndicesPorPagina[pagina]
+
+        err = AsignarPagina(tablaRaiz, indices, marco)
+        if err != nil {
+            log.Printf("[PID %d] Error al asignar pagina %d: %s", pid, pagina, err)
+            liberarMarcos(marcosReservados)
+            return false
+        }
+        marcosReservados = append(marcosReservados, marco)
+        log.Printf("[PID %d] Asignada pagina %d al marco %d", pid, pagina, marco)
+    }
+
+    globals.TablasDeMemoria[pid] = &globals.TablaPorProceso{
+        TablaRaiz:      tablaRaiz,
+        PaginasTotales: paginasNecesarias,
+        PaginasEnSwap:  make(map[int]int),
+    }
+
+    return true
+}
+
+func liberarMarcos(marcos []int) {
+    for _, m := range marcos {
+        err := LiberarMarco(m)
+        if err != nil {
+            log.Printf("Error al liberar marco %d: %s", m, err)
+        }
+    }
+}
+
+
 // Dividir la memoria en marcos
 
 // devuelve una porcion de memoria correspondiente al marco dado
@@ -58,83 +148,6 @@ func ContarMarcosLibres() int {
 		}
 	}
 	return libres
-}
-
-//----
-
-// Funcion que dado un pid, cree una nueva tabla raiz (nivel 1) para ese proceso y coloque todo en el map tablasDeMemoria.
-// func InicializarTablaRaiz(pid int, tablasDeMemoria map[int]*globals.TablaPorProceso) {
-// 	tablaRaiz := make(globals.TablaNivel)
-
-// 	tablasDeMemoria[pid] = &globals.TablaPorProceso{
-// 		TablaRaiz: tablaRaiz,
-// 	}
-
-// 	// El log se puede hacer acá o en la función que llame a esta
-// }
-
-func InicializarProceso(w http.ResponseWriter, r *http.Request) {
-	var info globals.InfoProceso
-
-	if err := json.NewDecoder(r.Body).Decode(&info); err != nil {
-		log.Printf("Error al decodificar JSON de inicialización: %s", err)
-		http.Error(w, "Error al decodificar JSON", http.StatusBadRequest)
-		return
-	}
-
-	ok := InicializarProcesoEnMemoria(info)
-	if !ok {
-		http.Error(w, "NO_OK", http.StatusConflict) // 409 indica "conflicto de recursos"
-		return
-	}
-
-	log.Printf("Proceso PID %d inicializado correctamente en memoria", info.Pcb.Pid)
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("OK"))
-}
-
-// InicializarProcesoEnMemoria realiza toda la logica de reserva de marcos, subtablas, etc.
-func InicializarProcesoEnMemoria(info globals.InfoProceso) bool {
-	pid := info.Pcb.Pid
-	tamanio := info.Tamanio
-
-	paginasNecesarias, err := CalcularMarcosNecesarios(tamanio, globals.ClientConfig.PageSize)
-	if err != nil {
-		log.Printf("Error al calcular paginas: %s", err)
-		return false
-	}
-	marcosLibres := ContarMarcosLibres()
-
-	if marcosLibres < paginasNecesarias {
-		log.Printf("[PID %d] No hay marcos suficientes: necesita %d, hay %d", pid, paginasNecesarias, marcosLibres)
-		return false
-	}
-
-	tablaRaiz := make(globals.TablaNivel)
-
-	for pagina := 0; pagina < paginasNecesarias; pagina++ {
-		marco, ok := ReservarMarcoLibre()
-		if !ok {
-			log.Printf("[PID %d] Error asignando marco para página %d", pid, pagina)
-			return false
-		}
-
-		indices := CalcularIndicesJerarquicos(pagina)
-
-		err := AsignarPagina(tablaRaiz, indices, marco)
-		if err != nil {
-			log.Printf("[PID %d] Error en tabla jerárquica: %v", pid, err)
-			return false
-		}
-	}
-
-	globals.TablasDeMemoria[pid] = &globals.TablaPorProceso{
-		TablaRaiz:      tablaRaiz,
-		PaginasTotales: paginasNecesarias,
-		PaginasEnSwap:  make(map[int]int),
-	}
-
-	return true
 }
 
 // AsignarPagina recorre (o crea) las subtablas necesarias para una pagina logica
@@ -186,20 +199,65 @@ func AsignarPagina(tabla globals.TablaNivel, indices []int, marco int) error {
 	return nil
 }
 
-func CalcularIndicesJerarquicos(pagina int) []int {
-	niveles := globals.ClientConfig.NumberOfLevels  // cantidad de niveles
-	entradas := globals.ClientConfig.EntriesPerPage // entradas por tabla
 
-	indices := make([]int, niveles) // slice para almacenar los indices
 
-	// Recorremos desde el ultimo nivel hacia el primero
-	for i := niveles - 1; i >= 0; i-- {
-		indices[i] = pagina % entradas // calculamos el indice para este nivel
-		pagina = pagina / entradas     // pasamos al nivel superior
+func ObtenerMarcoFisico(w http.ResponseWriter, r *http.Request) {
+	var peticion struct {
+		Pid     int   `json:"pid"`
+		Indices []int `json:"indices"`
 	}
 
-	return indices
+	if err := json.NewDecoder(r.Body).Decode(&peticion); err != nil {
+		http.Error(w, "Error de formato", http.StatusBadRequest)
+		return
+	}
+
+	marco, err := ObtenerMarcoDesdeIndices(peticion.Pid, peticion.Indices)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+
+	resp := map[string]int{"marco": marco}
+	json.NewEncoder(w).Encode(resp)
+
+	log.Printf("PID %d - Marco obtenido desde índices %v: %d", peticion.Pid, peticion.Indices, marco)
 }
+
+// ObtenerMarcoDesdeIndices recibe un PID y un slice de indices jerarquicos
+// y devuelve el marco fisico correspondiente a esos indices.
+func ObtenerMarcoDesdeIndices(pid int, indices []int) (int, error) {
+	proceso, ok := globals.TablasDeMemoria[pid]
+	if !ok {
+		return -1, fmt.Errorf("no se encontró el proceso con PID %d", pid)
+	}
+
+	tabla := proceso.TablaRaiz
+
+	for i := 0; i < len(indices); i++ {
+		indice := indices[i]
+		entrada, ok := tabla[indice]
+
+		if !ok || !entrada.Presente {
+			return -1, fmt.Errorf("entrada no presente en nivel %d, índice %d", i, indice)
+		}
+
+		if i == len(indices)-1 {
+			return entrada.Marco, nil
+		}
+
+		if entrada.Subtabla == nil {
+			return -1, fmt.Errorf("subtabla faltante en nivel %d", i)
+		}
+
+		tabla = *entrada.Subtabla
+	}
+
+	return -1, fmt.Errorf("no se pudo obtener el marco")
+}
+
+
+
 
 func CalcularMarcosNecesarios(tamanio int, pageSize int) (int, error) {
 	if tamanio <= 0 {
@@ -215,87 +273,132 @@ func CalcularMarcosNecesarios(tamanio int, pageSize int) (int, error) {
 	return tamanio/pageSize + 1, nil
 }
 
-// func InicializarTablaProceso(pid int) {
-// 	tabla := make(TablaNivel)
 
-// 	tablasDeMemoria[pid] = &TablaPorProceso{
-// 		TablaRaiz: tabla,
-// 	}
-// 	log.Printf("[PID %d] Tabla raíz de páginas inicializada", pid)
-// }
+// --- Suspensión del Proceso ---
+func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
+    var infoProceso globals.Proceso
 
-// // AsignarPagina recorre las tablas de páginas del proceso siguiendo los índices por nivel,
-// // creando subtablas en el camino si no existen, hasta llegar al último nivel donde
-// // se asigna el marco físico que corresponde a la página lógica solicitada.
-// func AsignarPagina(proceso *Proceso, indices []int, marco int) error {
-// 	if len(indices) != globals.ClientConfig.NumberOfLevels {
-// 		return fmt.Errorf("cantidad incorrecta de niveles: se esperaban %d, se recibieron %d", globals.ClientConfig.NumberOfLevels, len(indices))
-// 	}
+    if err := json.NewDecoder(r.Body).Decode(&infoProceso); err != nil {
+        log.Printf("Error al decodificar JSON de suspensión: %s", err)
+        http.Error(w, "Error al decodificar JSON", http.StatusBadRequest)
+        return
+    }
 
-// 	tabla := proceso.TablaDePaginas
+    pid := infoProceso.Pcb.Pid
 
-// 	for i := 0; i < len(indices); i++ {
-// 		indice := indices[i]
-// 		entrada, existe := tabla[indice]
+    // Verificar si el proceso existe en la memoria
+    if _, ok := globals.TablasDeMemoria[pid]; !ok {
+        log.Printf("Proceso PID %d no encontrado para suspensión", pid)
+        http.Error(w, "Proceso no encontrado", http.StatusNotFound)
+        return
+    }
 
-// 		if !existe {
-// 			entrada = &EntradaTabla{}
-// 			tabla[indice] = entrada
-// 			log.Printf("[PID %d] Creando entrada vacía en nivel %d, índice %d", proceso.Pcb.Pid, i+1, indice)
-// 		}
+    // Guardar el proceso en SWAP primero para no perder datos
+    if ok := guardarProcesoEnSwap(infoProceso); !ok {
+        log.Printf("Error al guardar el proceso PID %d en SWAP", pid)
+        http.Error(w, "Error al guardar en SWAP", http.StatusInternalServerError)
+        return
+    }
 
-// 		if i == len(indices)-1 {
-// 			// Último nivel: asignar el marco
-// 			entrada.Presente = true
-// 			entrada.Marco = marco
-// 			entrada.Subtabla = nil
-// 			log.Printf("[PID %d] Asignado marco %d a entrada final en índice %d", proceso.Pcb.Pid, marco, indice)
-// 		} else {
-// 			// Niveles intermedios: avanzar a subtabla (crear si es nil)
-// 			if entrada.Subtabla == nil {
-// 				entrada.Subtabla = make(TablaNivel)
-// 				log.Printf("[PID %d] Creada subtabla para nivel %d en índice %d", proceso.Pcb.Pid, i+1, indice)
-// 			}
-// 			tabla = entrada.Subtabla
-// 		}
-// 	}
+    // Luego liberar la memoria
+    if ok := liberarMemoria(infoProceso); !ok {
+        log.Printf("Error al liberar memoria del proceso PID %d", pid)
+        http.Error(w, "Error al liberar memoria", http.StatusInternalServerError)
+        return
+    }
 
-// 	return nil
-// }
+    log.Printf("Proceso PID %d suspendido correctamente", pid)
+    w.WriteHeader(http.StatusOK)
+}
 
-// func InicializarProceso(infoProceso InfoProceso, config globals.Config) Proceso {
-// 	numPaginas := (infoProceso.Tamanio + config.PageSize - 1) / config.PageSize // Redondea hacia arriba para obtener el número total de páginas
-// 	tabla := crearTabla(1, config.NumberOfLevels, config.EntriesPerPage)
+func guardarProcesoEnSwap(infoProceso globals.Proceso) bool {
+	return true // Mock: Implementar lógica para guardar el proceso en SWAP
+}
 
-// 	proceso := Proceso{
-// 		Pcb:            infoProceso.Pcb,
-// 		Tamanio:        infoProceso.Tamanio,
-// 		Path:           infoProceso.Path,
-// 		TablaDePaginas: tabla,
-// 		PaginasTotales: numPaginas,
-// 		PaginasEnSwap:  make(map[int]int),
-// 	}
-// 	return proceso
-// }
+func liberarMemoria(infoProceso globals.Proceso) bool {
+	return true // Mock: Implementar lógica para liberar la memoria del proceso
+}
 
-// func crearTabla(nivelActual, nivelMax, entradas int) *TablaNivel {
-// 	tabla := make(TablaNivel, entradas)
-// 	for i := 0; i < entradas; i++ {
-// 		if nivelActual < nivelMax {
-// 			tabla[i] = EntradaTabla{
-// 				Presente: false,
-// 				Subtabla: crearTabla(nivelActual+1, nivelMax, entradas),
-// 			}
-// 		} else {
-// 			tabla[i] = EntradaTabla{
-// 				Presente: false,
-// 				Marco:    -1,
-// 				Subtabla: nil,
-// 			}
-// 		}
-// 	}
-// 	return &tabla
-// }
+// --- Des-Suspensión del Proceso ---
+func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
+	var infoProceso globals.Proceso
+
+	if err := json.NewDecoder(r.Body).Decode(&infoProceso); err != nil {
+		log.Printf("Error al decodificar JSON de des-suspensión: %s", err)
+		http.Error(w, "Error al decodificar JSON", http.StatusBadRequest)
+		return
+	}
+
+	pid := infoProceso.Pcb.Pid
+
+	// Verificar si el proceso ya está en memoria
+	if _, ok := globals.TablasDeMemoria[pid]; ok {
+		log.Printf("Proceso PID %d ya está en memoria, no se puede des-suspender", pid)
+		http.Error(w, "Proceso ya en memoria", http.StatusConflict)
+		return
+	}
+
+	// Cargar el proceso desde SWAP
+	if ok := cargarProcesoDesdeSwap(infoProceso); !ok {
+		log.Printf("Error al cargar el proceso PID %d desde SWAP", pid)
+		http.Error(w, "Error al cargar desde SWAP", http.StatusInternalServerError)
+		return
+	}
+
+	log.Printf("Proceso PID %d des-suspendido correctamente", pid)
+	w.WriteHeader(http.StatusOK)
+}
+
+func cargarProcesoDesdeSwap(infoProceso globals.Proceso) bool {
+	// Mock: Implementar lógica para cargar el proceso desde SWAP
+	// Aquí deberías leer los datos del proceso desde el almacenamiento secundario (SWAP)
+	// y reconstruir su tabla de páginas en memoria.
+	return true
+}
+
+// --- Finalización del Proceso ---
+func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
+	var infoProceso globals.Proceso
+
+	if err := json.NewDecoder(r.Body).Decode(&infoProceso); err != nil {
+		log.Printf("Error al decodificar JSON de finalización: %s", err)
+		http.Error(w, "Error al decodificar JSON", http.StatusBadRequest)
+		return
+	}
+
+	pid := infoProceso.Pcb.Pid
+
+	// Verificar si el proceso existe en la memoria
+	if _, ok := globals.TablasDeMemoria[pid]; !ok {
+		log.Printf("Proceso PID %d no encontrado para finalización", pid)
+		http.Error(w, "Proceso no encontrado", http.StatusNotFound)
+		return
+	}
+
+	// Liberar la memoria del proceso
+	if ok := liberarMemoria(infoProceso); !ok {
+		log.Printf("Error al liberar memoria del proceso PID %d", pid)
+		http.Error(w, "Error al liberar memoria", http.StatusInternalServerError)
+		return
+	}
+	if ok:= liberarMemoriaSwap(infoProceso); !ok {
+		log.Printf("Error al liberar memoria en SWAP del proceso PID %d", pid)
+		http.Error(w, "Error al liberar memoria en SWAP", http.StatusInternalServerError)
+		return
+	}
+
+	// Eliminar el proceso de la tabla de memoria
+	delete(globals.TablasDeMemoria, pid)
+
+	log.Printf("Proceso PID %d finalizado correctamente", pid)
+	w.WriteHeader(http.StatusOK)
+}
+
+func liberarMemoriaSwap(infoProceso globals.Proceso) bool {
+	return true // Mock: Implementar lógica para liberar memoria en SWAP
+}
+
+
 //===========Memoria Sistema=========================
 
 func LeerInstruccionesProceso(w http.ResponseWriter, r *http.Request) {
@@ -391,6 +494,13 @@ func ConfigurarLogger() {
 	log.SetOutput(mw)
 }
 
+func InicializarEstructurasMemoria() {
+	globals.MemoriaFisica = make([]byte, globals.ClientConfig.MemorySize)
+	globals.TotalFrames = globals.ClientConfig.MemorySize / globals.ClientConfig.PageSize
+	globals.BitmapMarcos = make([]bool, globals.TotalFrames)
+}
+
+
 func IniciarServidor() {
 	globals.ClientConfig = &globals.Config{}
 	err := connectionUtils.IniciarConfiguracion("config/configMemoria.json", globals.ClientConfig)
@@ -399,8 +509,12 @@ func IniciarServidor() {
 		log.Fatalf("No se pudo cargar la configuración: %s", err.Error())
 	}
 
+	// Inicializar estructuras dependientes de la config
+	InicializarEstructurasMemoria()
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mensaje", connectionUtils.RecibirMensaje)
+	mux.HandleFunc("/obtener-marco", ObtenerMarcoFisico)
 	log.Printf("Memoria iniciado ")
 	err = http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortMemory), mux)
 

@@ -27,7 +27,7 @@ var InstruccionesProcesos = make(map[int][]string)
 type InfoProceso struct {
 	Pcb             PCB         `json:"pcb"`
 	Tamanio         int         `json:"tamanio"`
-	Path            string      `json:"path"`
+	IndicesPorPagina [][]int `json:"indicesPorPagina"`
 }
 type Proceso struct {
 	Pcb             PCB         `json:"pcb"`
@@ -63,12 +63,23 @@ type TablaPorProceso struct{
 	//logs metricas
 }
 
-var MemoriaFisica = make([]byte,  ClientConfig.MemorySize) //Un slice (vector) de la memoria fisica
+type MetricasProceso struct {
+    AccesosTablas    int // Cantidad de accesos a Tablas de Páginas
+    Instrucciones    int // Cantidad de instrucciones solicitadas
+    BajadasSwap      int // Cantidad de bajadas a SWAP (descargas)
+    SubidasMemoria   int // Cantidad de subidas a memoria principal
+    Lecturas         int // Cantidad de lecturas de memoria
+    Escrituras       int // Cantidad de escrituras de memoria
+}
+
+//====================================================
+
 
 var TablasDeMemoria = make(map[int]*TablaPorProceso) //Tabla de PID a Tabla Raiz del proceso
 
 const TOTAL_ESTADOS = 8 //se harcodea el valor (viene asi desde kernel)
 
 
-var TotalFrames = ClientConfig.MemorySize / ClientConfig.PageSize
-var BitmapMarcos = make([]bool, TotalFrames) // false = libre
+var MemoriaFisica []byte //Un slice (vector) de la memoria fisica
+var TotalFrames int
+var BitmapMarcos []bool // false = libre

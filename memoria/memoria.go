@@ -14,5 +14,6 @@ func main() {
 	http.HandleFunc("/pedir-instruccion", utils.RecibirSolicitudDeIntruccionDeCPU)
 	http.HandleFunc("/espacio-libre", utils.ObtenerEspacioLibre)
 	http.HandleFunc("POST /inicializar-proceso-en-memoria", utils.InicializarProceso)
+	
 
 }
