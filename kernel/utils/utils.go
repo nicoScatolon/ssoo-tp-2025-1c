@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -133,7 +134,26 @@ func ConfigurarLogger() {
 	mw := io.MultiWriter(os.Stdout, logFile)
 	log.SetOutput(mw)
 }
+func init() {
+	globals.ConfigKernel = connectionUtils.IniciarConfiguracion("configKernel/config.json", globals.ClientConfig)
 
+	if globals.ConfigKernel != nil {
+		switch globals.ConfigKernel.LogLevel {
+		case "INFO":
+			slog.SetLogLoggerLevel(slog.LevelInfo)
+		case "WARN":
+			slog.SetLogLoggerLevel(slog.LevelWarn)
+		case "ERROR":
+			slog.SetLogLoggerLevel(slog.LevelError)
+		case "DEBUG":
+			slog.SetLogLoggerLevel(slog.LevelDebug)
+		default:
+			slog.SetLogLoggerLevel(slog.LevelDebug)
+		}
+		ProcesoInicial()
+		if globals.ClientConfig.
+	}
+}
 //---------------PROCESOINICIAL---------------
 
 func ProcesoInicial() {
@@ -556,7 +576,112 @@ func MoverAExit(pcb PCB) {
 		log.Printf("No se encontró el proceso %d en EXECUTE para mover a EXIT", pcb.Pid)
 	}
 }
+var (
+    ProcesoABlocked = make(chan int) // PID de procesos que pasan a BLOCKED
+    FinDeIO         = make(chan int) // PID de procesos que finalizan IO
+)
+func PlanificarMedianoPlazo() {
+	go func() {
+		for {
+			select {
+			case pid := <-ProcesoABlocked:
+				// Proceso pasa a BLOCKED, inicia timer
+				go IniciarTimerSuspension(pid)
 
+			case pid := <-FinDeIO:
+				// IO informa fin de operación
+				proceso := ColasEstados[ESTADO_BLOCKED].BuscarYRemover(pid)
+				if proceso != nil {
+					// BLOCKED → READY
+					ColasEstados[ESTADO_READY].Encolar(proceso)
+					log.Printf("## (<PID:%d>) finalizo Io y pasa a READY", pid)
+					select {
+					case ReadyChan <- struct{}{}:
+					default:
+					}
+				} else {
+					// No está en BLOCKED, revisar SUSP_BLOCKED
+					proceso = ColasEstados[ESTADO_SUSP_BLOCKED].BuscarYRemover(pid)
+					if proceso != nil {
+						// SUSP_BLOCKED → SUSP_READY
+						ColasEstados[ESTADO_SUSP_READY].Encolar(proceso)
+						log.Printf("## (<PID:%d>) Pasa de SUSP_BLOCKED a SUSP_READY (Fin de IO)", pid)
+						select {
+						case MemoriaDisponible <- struct{}{}:
+						default:
+						}
+					} else {
+						log.Printf("### Error: PID %d no encontrado ni en BLOCKED ni en SUSP_BLOCKED", pid)
+					}
+				}
+			}
+		}
+	}()
+}
+func IniciarTimerSuspension(pid int) {
+	tiempoMax := time.Duration(globals.ClientConfig.SuspensionTime) * time.Millisecond
+
+	timer := time.NewTimer(tiempoMax)
+	<-timer.C
+
+	// Verificamos si sigue en BLOCKED
+	proceso := ColasEstados[ESTADO_BLOCKED].BuscarYRemover(pid)
+	if proceso != nil {
+		// Sigue en BLOCKED → lo pasamos a SUSP_BLOCKED
+		ColasEstados[ESTADO_SUSP_BLOCKED].Encolar(proceso)
+		log.Printf("## (<PID:%d>) Pasa de BLOCKED a SUSP_BLOCKED (Timeout alcanzado)", pid)
+
+		// Avisamos a memoria que lo mande a swap
+		NotificarMemoriaSuspender(proceso.Pcb.Pid)
+
+		// Hay memoria disponible ahora
+		select {
+		case MemoriaDisponible <- struct{}{}:
+		default:
+		}
+	} else {
+		// No está en BLOCKED → ya terminó IO antes del timeout
+		log.Printf("## (<PID:%d>) Timer cancelado, proceso ya no está en BLOCKED", pid)
+	}
+}
+func NotificarMemoriaSuspender(pid int) {
+	url := fmt.Sprintf("http://%s:%d/suspender", globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory)
+	body := fmt.Sprintf(`{"pid": %d}`, pid)
+
+	_, err := http.Post(url, "application/json", bytes.NewBuffer([]byte(body)))
+	if err != nil {
+		slog.Error("Error notificando a memoria suspender PID %d: %v", pid, err)
+	} else {
+		log.Printf("Memoria notificada para suspender PID %d", pid)
+	}
+}
+func RecibirFinIO(w http.ResponseWriter, r *http.Request) {
+	var data struct {
+		Pid int `json:"pid"`
+	}
+
+	json.NewDecoder(r.Body).Decode(&data)
+	log.Printf("Finalizacion de IO %d", data.Pid)
+
+	// Notificar al planificador
+	FinDeIO <- data.Pid
+
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("OK"))
+}
+func EnviarSolicitudIO(ip string, puerto int, pid int, duracion int) {
+	body, _ := json.Marshal(struct {
+		Pid      int `json:"pid"`
+		Duracion int `json:"duracion"`
+	}{pid, duracion})
+
+	url := fmt.Sprintf("http://%s:%d/solicitar_io", ip, puerto)
+	_, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		slog.Error("Error solicitando IO", "pid", pid, "error", err.Error())
+
+	}
+}
 // ---------------COLAS---------------
 var ColasEstados = make(map[int]*ColaProcesos)
 
@@ -1130,6 +1255,7 @@ func IniciarServidor() {
 	mux.HandleFunc("/memoria/liberada", LiberacionMemoriaHandler)
 	mux.HandleFunc("/handshake_cpu", RecibirHandshakeCPU)
 	mux.HandleFunc("/devolucion_cpu", HandlerDeRespuestaCPU)
+	mux.HandleFunc("/io/finalizado",RecibirFinIO)
 
 	log.Printf("Kernel iniciado ")
 
@@ -1149,70 +1275,3 @@ func IniciarServidor() {
 	//select {}
 }
 
-// func MockearProcesosIniciales() {
-// 	procesos := []*Proceso{
-// 		CrearProceso("script1.pseudo", 100), // proceso más chico
-// 		CrearProceso("script2.pseudo", 300),
-// 		CrearProceso("script3.pseudo", 200),
-// 	}
-
-// 	for _, proceso := range procesos {
-// 		proceso.Pcb.TiempoEntradaEstado = time.Now()
-// 		ColasEstados[ESTADO_NEW].Encolar(proceso)
-// 		log.Printf("Proceso <%d> encolado en NEW (Tamaño: %d)", proceso.Pcb.Pid, proceso.Tamanio)
-
-//			// Notificamos que hay un nuevo proceso en NEW, si corresponde a tu lógica
-//			select {
-//			case MemoriaDisponible <- struct{}{}:
-//			default:
-//				// No hacemos nada si ya hay un aviso pendiente
-//			}
-//		}
-//	}
-// func MockearCanales() {
-// 	// Simula que siempre hay CPU libre
-// 	select {
-// 	case CpuLibreChan <- struct{}{}:
-// 	default:
-// 	}
-
-// 	// Simula que siempre hay memoria disponible
-// 	select {
-// 	case MemoriaDisponible <- struct{}{}:
-// 	default:
-// 	}
-
-// 	// Simula que siempre hay al menos un proceso en READY
-// 	select {
-// 	case ReadyChan <- struct{}{}:
-// 	default:
-// 	}
-// }
-// func SimularMemoriaSiempreDisponible() {
-// 	go func() {
-// 		for {
-// 			select {
-// 			case MemoriaDisponible <- struct{}{}:
-// 			default:
-// 			}
-// 			time.Sleep(100 * time.Millisecond)
-// 		}
-// 	}()
-// }
-// func HayCPULibre() bool {
-// 	return true
-// }
-
-// func ObtenerCPULibre() CPU {
-// 	return CPU{
-// 		ID:        "CPU-1",
-// 		IP:        "127.0.0.1",
-// 		Puerto:    8080,
-// 		Ocupada:   false, // FALSE significa que está libre
-// 		PIDActual: 0,
-// 	}
-// }
-// func RealizarHandshakeMemoria(proceso *Proceso) bool {
-// 	// Simulación para pruebas: siempre hay memoria disponible
-// 	return true
-// }
