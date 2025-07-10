@@ -65,13 +65,13 @@ func InicializarProcesoEnMemoria(info globals.InfoProceso) bool {
         marco, ok := ReservarMarcoLibre()
         if !ok {
             log.Printf("[PID %d] No se pudo reservar marco para pagina %d", pid, pagina)
-            liberarMarcos(marcosReservados)
+            LiberarMarcos(marcosReservados)
             return false
         }
 
         if pagina >= len(info.IndicesPorPagina) {
             log.Printf("[PID %d] No hay indices suficientes para pagina %d", pid, pagina)
-            liberarMarcos(marcosReservados)
+            LiberarMarcos(marcosReservados)
             return false
         }
         indices := info.IndicesPorPagina[pagina]
@@ -79,23 +79,25 @@ func InicializarProcesoEnMemoria(info globals.InfoProceso) bool {
         err = AsignarPagina(tablaRaiz, indices, marco)
         if err != nil {
             log.Printf("[PID %d] Error al asignar pagina %d: %s", pid, pagina, err)
-            liberarMarcos(marcosReservados)
+            LiberarMarcos(marcosReservados)
             return false
         }
         marcosReservados = append(marcosReservados, marco)
         log.Printf("[PID %d] Asignada pagina %d al marco %d", pid, pagina, marco)
     }
 
+	globals.MutexTablasDeMemoria.Lock()
     globals.TablasDeMemoria[pid] = &globals.TablaPorProceso{
         TablaRaiz:      tablaRaiz,
         PaginasTotales: paginasNecesarias,
         PaginasEnSwap:  make(map[int]int),
     }
+	globals.MutexTablasDeMemoria.Unlock()
 
     return true
 }
 
-func liberarMarcos(marcos []int) {
+func LiberarMarcos(marcos []int) {
     for _, m := range marcos {
         err := LiberarMarco(m)
         if err != nil {
@@ -120,6 +122,8 @@ func ObtenerMarco(n int) ([]byte, error) {
 }
 
 func ReservarMarcoLibre() (int, bool) {
+	globals.MutexMemoriaFisica.Lock()
+    defer globals.MutexMemoriaFisica.Unlock()
 	for i := 0; i < globals.TotalFrames; i++ {
 		if !globals.BitmapMarcos[i] {
 			globals.BitmapMarcos[i] = true
@@ -130,6 +134,8 @@ func ReservarMarcoLibre() (int, bool) {
 }
 
 func LiberarMarco(n int) error {
+	globals.MutexMemoriaFisica.Lock()
+    defer globals.MutexMemoriaFisica.Unlock()
 	if n < 0 || n >= globals.TotalFrames {
 		return fmt.Errorf("marco fuera de rango: %d", n)
 	}
@@ -142,6 +148,8 @@ func LiberarMarco(n int) error {
 
 func ContarMarcosLibres() int {
 	libres := 0
+	globals.MutexMemoriaFisica.Lock()
+    defer globals.MutexMemoriaFisica.Unlock()
 	for i := 0; i < len(globals.BitmapMarcos); i++ {
 		if !globals.BitmapMarcos[i] {
 			libres++
@@ -227,7 +235,9 @@ func ObtenerMarcoFisico(w http.ResponseWriter, r *http.Request) {
 // ObtenerMarcoDesdeIndices recibe un PID y un slice de indices jerarquicos
 // y devuelve el marco fisico correspondiente a esos indices.
 func ObtenerMarcoDesdeIndices(pid int, indices []int) (int, error) {
-	proceso, ok := globals.TablasDeMemoria[pid]
+	globals.MutexTablasDeMemoria.RLock()
+    proceso, ok := globals.TablasDeMemoria[pid]
+    globals.MutexTablasDeMemoria.RUnlock()
 	if !ok {
 		return -1, fmt.Errorf("no se encontró el proceso con PID %d", pid)
 	}
@@ -287,7 +297,10 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
     pid := infoProceso.Pcb.Pid
 
     // Verificar si el proceso existe en la memoria
-    if _, ok := globals.TablasDeMemoria[pid]; !ok {
+	globals.MutexTablasDeMemoria.RLock()
+	_, ok := globals.TablasDeMemoria[pid]
+	globals.MutexTablasDeMemoria.RUnlock()
+    if !ok {
         log.Printf("Proceso PID %d no encontrado para suspensión", pid)
         http.Error(w, "Proceso no encontrado", http.StatusNotFound)
         return
@@ -332,7 +345,10 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	pid := infoProceso.Pcb.Pid
 
 	// Verificar si el proceso ya está en memoria
-	if _, ok := globals.TablasDeMemoria[pid]; ok {
+	globals.MutexTablasDeMemoria.RLock()
+	_, ok := globals.TablasDeMemoria[pid]
+	globals.MutexTablasDeMemoria.RUnlock()
+	if ok {
 		log.Printf("Proceso PID %d ya está en memoria, no se puede des-suspender", pid)
 		http.Error(w, "Proceso ya en memoria", http.StatusConflict)
 		return
@@ -369,7 +385,10 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 	pid := infoProceso.Pcb.Pid
 
 	// Verificar si el proceso existe en la memoria
-	if _, ok := globals.TablasDeMemoria[pid]; !ok {
+	globals.MutexTablasDeMemoria.RLock()
+	_, ok := globals.TablasDeMemoria[pid]
+	globals.MutexTablasDeMemoria.RUnlock()
+	if !ok {
 		log.Printf("Proceso PID %d no encontrado para finalización", pid)
 		http.Error(w, "Proceso no encontrado", http.StatusNotFound)
 		return
@@ -388,7 +407,9 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Eliminar el proceso de la tabla de memoria
+	globals.MutexTablasDeMemoria.Lock()
 	delete(globals.TablasDeMemoria, pid)
+	globals.MutexTablasDeMemoria.Unlock()
 
 	log.Printf("Proceso PID %d finalizado correctamente", pid)
 	w.WriteHeader(http.StatusOK)
@@ -400,7 +421,7 @@ func liberarMemoriaSwap(infoProceso globals.Proceso) bool {
 
 
 //===========Memoria Sistema=========================
-
+//Leer archivo de pseudocodigo
 func LeerInstruccionesProceso(w http.ResponseWriter, r *http.Request) {
 	var infoProceso globals.Proceso
 
@@ -433,7 +454,9 @@ func LeerInstruccionesProceso(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Guardar instrucciones en la matriz global
-	globals.InstruccionesProcesos[infoProceso.Pcb.Pid] = instrucciones
+	globals.MutexInstruccionesPorProceso.Lock()
+	globals.InstruccionesPorProceso[infoProceso.Pcb.Pid] = instrucciones
+	globals.MutexInstruccionesPorProceso.Unlock()
 
 	log.Printf("Archivo cargado: PID %d, %d instrucciones", infoProceso.Pcb.Pid, len(instrucciones))
 
@@ -453,7 +476,10 @@ func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	instrucciones, ok := globals.InstruccionesProcesos[peticion.Pid]
+	globals.MutexInstruccionesPorProceso.RLock()
+	instrucciones, ok := globals.InstruccionesPorProceso[peticion.Pid]
+	globals.MutexInstruccionesPorProceso.RUnlock()
+	
 	if !ok {
 		// Si el PID no existe en la matriz, responde con error(404)
 		http.Error(w, "PID no encontrado", http.StatusNotFound)
@@ -477,10 +503,17 @@ func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request) {
 }
 
 func ObtenerEspacioLibre(w http.ResponseWriter, r *http.Request) {
-	espacioLibre := 2048 // valor fijo mock
-	// implementar la lógica para calcular el espacio libre real
+	//calculamos los marcos libres
+	marcosLibres := ContarMarcosLibres()
+	tamanioMarco := globals.ClientConfig.PageSize
+
+	//Calculamos el espacio libre en bytes
+	espacioLibre := marcosLibres * tamanioMarco
+
 	resp := map[string]int{"espacioLibre": espacioLibre}
 	json.NewEncoder(w).Encode(resp)
+
+	log.Printf("Espacio libre consultado: %d bytes (%d marcos)", espacioLibre, marcosLibres)
 }
 
 //========== Otros ===================================

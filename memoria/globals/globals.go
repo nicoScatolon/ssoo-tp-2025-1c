@@ -1,6 +1,7 @@
 package globals
 import(
 	"time"
+	"sync"
 )
 
 type Config struct {
@@ -19,7 +20,6 @@ type Config struct {
 }
 
 var ClientConfig *Config
-var InstruccionesProcesos = make(map[int][]string)
 
 
 //============ Estructuras ===========================
@@ -27,7 +27,7 @@ var InstruccionesProcesos = make(map[int][]string)
 type InfoProceso struct {
 	Pcb             PCB         `json:"pcb"`
 	Tamanio         int         `json:"tamanio"`
-	IndicesPorPagina [][]int `json:"indicesPorPagina"`
+	IndicesPorPagina [][]int 	`json:"indicesPorPagina"`
 }
 type Proceso struct {
 	Pcb             PCB         `json:"pcb"`
@@ -63,8 +63,8 @@ type TablaPorProceso struct{
 	//logs metricas
 }
 
-type MetricasProceso struct {
-    AccesosTablas    int // Cantidad de accesos a Tablas de Páginas
+type Metricas struct {
+    AccesosTP	     int // Cantidad de accesos a Tablas de Páginas
     Instrucciones    int // Cantidad de instrucciones solicitadas
     BajadasSwap      int // Cantidad de bajadas a SWAP (descargas)
     SubidasMemoria   int // Cantidad de subidas a memoria principal
@@ -75,11 +75,31 @@ type MetricasProceso struct {
 //====================================================
 
 
-var TablasDeMemoria = make(map[int]*TablaPorProceso) //Tabla de PID a Tabla Raiz del proceso
-
 const TOTAL_ESTADOS = 8 //se harcodea el valor (viene asi desde kernel)
 
 
+
+// Memoria de usuario
 var MemoriaFisica []byte //Un slice (vector) de la memoria fisica
+
+
+// Tablas de páginas
+var TablasDeMemoria = make(map[int]*TablaPorProceso) //Tabla de PID a Tabla Raiz del proceso
+
+// Instrucciones por proceso, archivo de pseudocódigo
+var InstruccionesPorProceso = make(map[int][]string)
+
+
 var TotalFrames int
 var BitmapMarcos []bool // false = libre
+
+
+
+// Mutexes para evitar race conditions
+var MutexMemoriaFisica sync.RWMutex
+var MutexTablasDeMemoria sync.RWMutex
+var MutexInstruccionesPorProceso sync.RWMutex
+var MutexMetricasPorProceso sync.RWMutex
+
+// Métricas por proceso (PID, métricas)
+var MetricasPorProceso = make(map[int]Metricas)
