@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
-
+	"encoding/binary"
 	"net/http"
 	"os"
 	"strconv"
@@ -105,7 +105,6 @@ func LiberarMarcos(marcos []int) {
         }
     }
 }
-
 
 // Dividir la memoria en marcos
 
@@ -207,8 +206,6 @@ func AsignarPagina(tabla globals.TablaNivel, indices []int, marco int) error {
 	return nil
 }
 
-
-
 func ObtenerMarcoFisico(w http.ResponseWriter, r *http.Request) {
 	var peticion struct {
 		Pid     int   `json:"pid"`
@@ -267,8 +264,6 @@ func ObtenerMarcoDesdeIndices(pid int, indices []int) (int, error) {
 }
 
 
-
-
 func CalcularMarcosNecesarios(tamanio int, pageSize int) (int, error) {
 	if tamanio <= 0 {
 		return 0, fmt.Errorf("el tamanio del proceso no puede ser menor o igual a 0: %d", tamanio)
@@ -307,7 +302,7 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
     }
 
     // Guardar el proceso en SWAP primero para no perder datos
-    if ok := guardarProcesoEnSwap(infoProceso); !ok {
+    if ok := GuardarProcesoEnSwap(infoProceso); !ok {
         log.Printf("Error al guardar el proceso PID %d en SWAP", pid)
         http.Error(w, "Error al guardar en SWAP", http.StatusInternalServerError)
         return
@@ -322,10 +317,6 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 
     log.Printf("Proceso PID %d suspendido correctamente", pid)
     w.WriteHeader(http.StatusOK)
-}
-
-func guardarProcesoEnSwap(infoProceso globals.Proceso) bool {
-	return true // Mock: Implementar lógica para guardar el proceso en SWAP
 }
 
 func liberarMemoria(infoProceso globals.Proceso) bool {
@@ -355,7 +346,7 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Cargar el proceso desde SWAP
-	if ok := cargarProcesoDesdeSwap(infoProceso); !ok {
+	if ok := CargarProcesoDesdeSwap(infoProceso); !ok {
 		log.Printf("Error al cargar el proceso PID %d desde SWAP", pid)
 		http.Error(w, "Error al cargar desde SWAP", http.StatusInternalServerError)
 		return
@@ -365,12 +356,6 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func cargarProcesoDesdeSwap(infoProceso globals.Proceso) bool {
-	// Mock: Implementar lógica para cargar el proceso desde SWAP
-	// Aquí deberías leer los datos del proceso desde el almacenamiento secundario (SWAP)
-	// y reconstruir su tabla de páginas en memoria.
-	return true
-}
 
 // --- Finalización del Proceso ---
 func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
@@ -400,7 +385,7 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Error al liberar memoria", http.StatusInternalServerError)
 		return
 	}
-	if ok:= liberarMemoriaSwap(infoProceso); !ok {
+	if ok:= LiberarMemoriaSwap(infoProceso); !ok {
 		log.Printf("Error al liberar memoria en SWAP del proceso PID %d", pid)
 		http.Error(w, "Error al liberar memoria en SWAP", http.StatusInternalServerError)
 		return
@@ -415,9 +400,6 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func liberarMemoriaSwap(infoProceso globals.Proceso) bool {
-	return true // Mock: Implementar lógica para liberar memoria en SWAP
-}
 
 
 //===========Memoria Sistema=========================
@@ -515,7 +497,148 @@ func ObtenerEspacioLibre(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("Espacio libre consultado: %d bytes (%d marcos)", espacioLibre, marcosLibres)
 }
+//========== Memoria SWAP ============================
 
+func GuardarProcesoEnSwap(infoProceso globals.Proceso) bool {
+	path := globals.ClientConfig.SwapfilePath
+
+	// Abrir o crear el archivo SWAP
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0666)
+	if err != nil {
+		log.Printf("Error al abrir archivo SWAP: %s", err)
+		return false
+	}
+	defer file.Close()
+
+	// Verificar si ya está en el mapa
+	if ProcesoYaExisteEnSwap(infoProceso.Pcb.Pid) {
+		log.Printf("Proceso PID %d ya está en SWAP", infoProceso.Pcb.Pid)
+		return true
+	}
+
+	// Ir al final para obtener posición de inicio (base)
+	base, err := file.Seek(0, io.SeekEnd)
+	if err != nil {
+		log.Printf("Error al posicionarse al final del archivo SWAP: %s", err)
+		return false
+	}
+
+	// Escribir metadata y páginas
+	if err := EscribirMetaDataEnSwap(file, infoProceso); err != nil {
+		log.Printf("Error al escribir metadata en SWAP: %s", err)
+		return false
+	}
+	if err := EscribirPaginasSecuencialmente(file, infoProceso); err != nil {
+		log.Printf("Error al escribir páginas en SWAP: %s", err)
+		return false
+	}
+
+	// Posicion final (limite)
+	limite, _ := file.Seek(0, io.SeekCurrent)
+
+	// Guardar en el mapa de procesos en SWAP
+	GuardarEnMapaDeSwap(infoProceso.Pcb.Pid, int(base), int(limite))
+
+	log.Printf("Proceso PID %d guardado correctamente en SWAP", infoProceso.Pcb.Pid)
+	return true
+}
+
+
+
+func ProcesoYaExisteEnSwap(pid int) bool {
+	globals.MutexArchivoSwap.Lock() 
+	defer globals.MutexArchivoSwap.Unlock()
+	_, existe := globals.ProcesosEnSwap[pid]
+	return existe
+}
+
+
+func EscribirMetaDataEnSwap(file *os.File, p globals.Proceso) error {
+	procSWAP := ConvertirProcesoASWAP(p)
+	pathBytes := []byte(p.Path)
+
+	if err := binary.Write(file, binary.LittleEndian, procSWAP); err != nil {
+		return err
+	}
+
+	if _, err := file.Write(pathBytes); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+
+func EscribirPaginasSecuencialmente(file *os.File, p globals.Proceso) error {
+	for pagina := 0; pagina < p.PaginasTotales; pagina++ {
+		if pagina >= len(p.IndicesPorPagina) {
+			return fmt.Errorf("no hay indices para la página %d", pagina)
+		}
+		indices := p.IndicesPorPagina[pagina]
+
+		marco, err := ObtenerMarcoDesdeIndices(p.Pcb.Pid, indices)
+		if err != nil {
+			return fmt.Errorf("error al obtener marco de la página %d: %w", pagina, err)
+		}
+
+		contenidoMarco, err := ObtenerMarco(marco)
+		if err != nil {
+			return fmt.Errorf("error al obtener contenido del marco %d: %w", marco, err)
+		}
+
+		if _, err := file.Write(contenidoMarco); err != nil {
+			return fmt.Errorf("error al escribir página %d en SWAP: %w", pagina, err)
+		}
+	}
+	return nil
+}
+
+func GuardarEnMapaDeSwap(pid int, base int, limite int) {
+	globals.MutexArchivoSwap.Lock()
+	defer globals.MutexArchivoSwap.Unlock()
+
+	globals.ProcesosEnSwap[pid] = &globals.InfoProcesoSWAP{
+		Pid:    pid,
+		Base:   base,
+		Limite: limite,
+	}
+}
+
+func CargarProcesoDesdeSwap(infoProceso globals.Proceso) bool {
+	// Mock: Implementar lógica para cargar el proceso desde SWAP
+	// Aquí deberías leer los datos del proceso desde el almacenamiento secundario (SWAP)
+	// y reconstruir su tabla de páginas en memoria.
+	return true
+}
+
+
+func LiberarMemoriaSwap(infoProceso globals.Proceso) bool {
+	return true // Mock: Implementar lógica para liberar memoria en SWAP
+}
+
+func ConvertirProcesoASWAP(infoProceso globals.Proceso) globals.ProcesoSWAP{
+	// Convertir PCB a binario
+	var pcbSwap globals.PCBSWAP
+	pcbSwap.Pid = int32(infoProceso.Pcb.Pid)
+	pcbSwap.Pc = int32(infoProceso.Pcb.Pc)
+	for i := 0; i < globals.TOTAL_ESTADOS; i++ {
+		pcbSwap.Mtiempo[i] = int32(infoProceso.Pcb.Mtiempo[i])
+		pcbSwap.Mestado[i] = int32(infoProceso.Pcb.Mestado[i])
+	}
+	pcbSwap.TiempoEstado = infoProceso.Pcb.TiempoEstado
+	pcbSwap.TiempoEntradaEstado = infoProceso.Pcb.TiempoEntradaEstado.UnixNano()
+
+
+	pathBytes := []byte(infoProceso.Path)
+	procesoSWAP := globals.ProcesoSWAP{
+		Pcb:        pcbSwap,
+		Tamanio:    int32(infoProceso.Tamanio),
+		PathLen:    int32(len(pathBytes)),
+		PaginasTot: int32(infoProceso.PaginasTotales),
+	}
+
+	return procesoSWAP
+}
 //========== Otros ===================================
 
 func ConfigurarLogger() {

@@ -33,9 +33,10 @@ type Proceso struct {
 	Pcb             PCB         `json:"pcb"`
 	Tamanio         int         `json:"tamanio"`
 	Path            string      `json:"path"`
-	TablaDePaginas  *TablaNivel // Raíz de la tabla de páginas
-	PaginasTotales  int         // Cantidad total de páginas que usa el proceso
-	PaginasEnSwap   map[int]int // página lógica -> offset en SWAP (si está suspendido)
+	TablaDePaginas  *TablaNivel  // Raíz de la tabla de páginas
+	PaginasTotales  int          // Cantidad total de páginas que usa el proceso
+	PaginasEnSwap   map[int]int  // página lógica -> offset en SWAP (si está suspendido)
+	IndicesPorPagina [][]int   	`json:"indicesPorPagina"`
 }
 
 type PCB struct {
@@ -62,6 +63,29 @@ type TablaPorProceso struct{
 	PaginasEnSwap  map[int]int
 	//logs metricas
 }
+
+type ProcesoSWAP struct {
+	Pcb         PCBSWAP
+	Tamanio     int32
+	PathLen     int32 
+	PaginasTot  int32
+}
+
+type InfoProcesoSWAP struct {
+	Pid         int
+	Base 	  	int
+	Limite 	  	int
+}
+
+type PCBSWAP struct {
+	Pid                 int32
+	Pc                  int32
+	Mtiempo             [5]int32
+	Mestado             [5]int32
+	TiempoEstado        int64
+	TiempoEntradaEstado int64
+}
+
 
 type Metricas struct {
     AccesosTP	     int // Cantidad de accesos a Tablas de Páginas
@@ -94,12 +118,16 @@ var TotalFrames int
 var BitmapMarcos []bool // false = libre
 
 
-
 // Mutexes para evitar race conditions
 var MutexMemoriaFisica sync.RWMutex
 var MutexTablasDeMemoria sync.RWMutex
 var MutexInstruccionesPorProceso sync.RWMutex
 var MutexMetricasPorProceso sync.RWMutex
+var MutexArchivoSwap sync.Mutex
+var MutexProcesosEnSwap sync.RWMutex
 
 // Métricas por proceso (PID, métricas)
 var MetricasPorProceso = make(map[int]Metricas)
+
+// Procesos en SWAP
+var ProcesosEnSwap = make(map[int]*InfoProcesoSWAP) // PID -> Proceso
