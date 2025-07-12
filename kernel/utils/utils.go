@@ -134,26 +134,27 @@ func ConfigurarLogger() {
 	mw := io.MultiWriter(os.Stdout, logFile)
 	log.SetOutput(mw)
 }
-func init() {
-	globals.ConfigKernel = connectionUtils.IniciarConfiguracion("configKernel/config.json", globals.ClientConfig)
 
-	if globals.ConfigKernel != nil {
-		switch globals.ConfigKernel.LogLevel {
-		case "INFO":
-			slog.SetLogLoggerLevel(slog.LevelInfo)
-		case "WARN":
-			slog.SetLogLoggerLevel(slog.LevelWarn)
-		case "ERROR":
-			slog.SetLogLoggerLevel(slog.LevelError)
-		case "DEBUG":
-			slog.SetLogLoggerLevel(slog.LevelDebug)
-		default:
-			slog.SetLogLoggerLevel(slog.LevelDebug)
-		}
-		ProcesoInicial()
-		if globals.ClientConfig.
-	}
-}
+// func init() {
+// 	globals.ConfigKernel = connectionUtils.IniciarConfiguracion("configKernel/config.json", globals.ClientConfig)
+
+// 	if globals.ConfigKernel != nil {
+// 		switch globals.ConfigKernel.LogLevel {
+// 		case "INFO":
+// 			slog.SetLogLoggerLevel(slog.LevelInfo)
+// 		case "WARN":
+// 			slog.SetLogLoggerLevel(slog.LevelWarn)
+// 		case "ERROR":
+// 			slog.SetLogLoggerLevel(slog.LevelError)
+// 		case "DEBUG":
+// 			slog.SetLogLoggerLevel(slog.LevelDebug)
+// 		default:
+// 			slog.SetLogLoggerLevel(slog.LevelDebug)
+// 		}
+// 		ProcesoInicial()
+// 		if globals.ClientConfig.
+// 	}
+// }
 //---------------PROCESOINICIAL---------------
 
 func ProcesoInicial() {
@@ -321,6 +322,7 @@ func InicializarCortoPlazo() {
 	}
 }
 func ProcesarResultadoCPU(pcb PCB) {
+
 	switch pcb.Motivo {
 	case "Fin de proceso":
 		MoverAExit(pcb)
@@ -565,21 +567,81 @@ func PlanificarCPConSJFConDesalojo() {
 		}
 	}()
 }
+func LiberarCPUConPID(pid int) {
+	cpuMutex.Lock()
+	defer cpuMutex.Unlock()
+	for _, cpu := range cpusConectadas {
+		if cpu.PIDActual == pid {
+			cpu.Ocupada = false
+			cpu.PIDActual = -1
+			select {
+			case CpuLibreChan <- struct{}{}:
+			default:
+			}
+			return
+		}
+	}
+}
 
 func MoverAExit(pcb PCB) {
+	// 1. Notificar a Memoria
+	ok := NotificarFinProcesoAMemoria(pcb.Pid)
+	if !ok {
+		log.Printf("Error: Memoria no confirmó la finalización del proceso PID %d. Abortando transición a EXIT.", pcb.Pid)
+		return
+	}
+
+	// 2. Buscar y remover de EXECUTE
 	proceso := ColasEstados[ESTADO_EXECUTE].BuscarYRemover(pcb.Pid)
 	if proceso != nil {
-		proceso.Pcb = pcb // actualizar PCB con PC y motivo
+		proceso.Pcb = pcb // Actualizar PCB con datos finales
+
+		// 3. Actualizar métricas por paso de EXECUTE a EXIT
+		duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
+		ActualizarMetricas(&proceso.Pcb, ESTADO_EXECUTE, int(duracion.Milliseconds()))
+
+		// 4. Encolar en EXIT
 		ColasEstados[ESTADO_EXIT].Encolar(proceso)
 		log.Printf("## (<PID:%d>) Pasa del estado EXECUTE al estado EXIT", pcb.Pid)
+
+		// 5. Liberar la CPU
+		LiberarCPUConPID(pcb.Pid)
+
+		// 6. Notificar disponibilidad de memoria
+		select {
+		case MemoriaDisponible <- struct{}{}:
+		default:
+		}
 	} else {
 		log.Printf("No se encontró el proceso %d en EXECUTE para mover a EXIT", pcb.Pid)
 	}
 }
+func NotificarFinProcesoAMemoria(pid int) bool {
+	body, _ := json.Marshal(map[string]int{
+		"pid": pid,
+	})
+	url := fmt.Sprintf("http://%s:%d/proceso/finalizado", globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory)
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		log.Printf("Error notificando a Memoria la finalización del PID %d: %s", pid, err)
+		return false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusOK {
+		log.Printf("Memoria confirmó liberación de PID %d", pid)
+		return true
+	}
+
+	log.Printf("Memoria respondió con estado no exitoso para PID %d: %s", pid, resp.Status)
+	return false
+}
+
 var (
-    ProcesoABlocked = make(chan int) // PID de procesos que pasan a BLOCKED
-    FinDeIO         = make(chan int) // PID de procesos que finalizan IO
+	ProcesoABlocked = make(chan int) // PID de procesos que pasan a BLOCKED
+	FinDeIO         = make(chan int) // PID de procesos que finalizan IO
 )
+
 func PlanificarMedianoPlazo() {
 	go func() {
 		for {
@@ -650,7 +712,8 @@ func NotificarMemoriaSuspender(pid int) {
 
 	_, err := http.Post(url, "application/json", bytes.NewBuffer([]byte(body)))
 	if err != nil {
-		slog.Error("Error notificando a memoria suspender PID %d: %v", pid, err)
+		slog.Error("Error notificando a memoria suspender", "pid", pid, "error", err)
+
 	} else {
 		log.Printf("Memoria notificada para suspender PID %d", pid)
 	}
@@ -682,6 +745,7 @@ func EnviarSolicitudIO(ip string, puerto int, pid int, duracion int) {
 
 	}
 }
+
 // ---------------COLAS---------------
 var ColasEstados = make(map[int]*ColaProcesos)
 
@@ -1255,7 +1319,7 @@ func IniciarServidor() {
 	mux.HandleFunc("/memoria/liberada", LiberacionMemoriaHandler)
 	mux.HandleFunc("/handshake_cpu", RecibirHandshakeCPU)
 	mux.HandleFunc("/devolucion_cpu", HandlerDeRespuestaCPU)
-	mux.HandleFunc("/io/finalizado",RecibirFinIO)
+	mux.HandleFunc("/io/finalizado", RecibirFinIO)
 
 	log.Printf("Kernel iniciado ")
 
@@ -1274,4 +1338,3 @@ func IniciarServidor() {
 	}
 	//select {}
 }
-
