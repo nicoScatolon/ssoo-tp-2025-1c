@@ -121,51 +121,77 @@ var (
 var MemoriaDisponible = make(chan struct{}, 1) //Usamos un canal con buffer 1 para no bloquear al emisor si ya hay un aviso pendiente
 var NuevoProcesoEnNew = make(chan struct{}, 1)
 
+var Logger *slog.Logger
+
 // ---------------CONFIGURACIONES---------------
+func InitLogger(nivel string) {
+	logFile, err := os.OpenFile("logsKernel.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
+	if err != nil {
+		panic("No se pudo abrir el archivo de logs: " + err.Error())
+	}
+
+	multiWriter := io.MultiWriter(os.Stdout, logFile)
+	var logLevel slog.Level
+
+	switch nivel {
+	case "DEBUG":
+		logLevel = slog.LevelDebug
+	case "INFO":
+		logLevel = slog.LevelInfo
+	case "WARN":
+		logLevel = slog.LevelWarn
+	case "ERROR":
+		logLevel = slog.LevelError
+	default:
+		logLevel = slog.LevelInfo
+	}
+
+	handler := slog.NewTextHandler(multiWriter, &slog.HandlerOptions{
+		Level:     logLevel,
+		AddSource: false,
+	})
+
+	Logger = slog.New(handler)
+}
+
+func init() {
+	globals.ClientConfig = &globals.Config{}
+
+	err := connectionUtils.IniciarConfiguracion("configKernel/config.json", globals.ClientConfig)
+	if err != nil {
+    	Logger.Error("Error al cargar config: " + err.Error())
+    	panic("Abortando por error de configuración")
+	}
+
+	InitLogger(globals.ClientConfig.LogLevel)
+}
+
 func ConfigurarLogger() {
 	logFile, err := os.OpenFile("logsKernel.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
 	if err != nil {
-		panic(err)
-	}
+		Logger.Error("Error al realizar ConfigurarLogger: " + err.Error())
+		panic("error fatal: configuración inválida")
+	}	
 	mw := io.MultiWriter(os.Stdout, logFile)
 	log.SetOutput(mw)
 }
 
-// func init() {
-// 	globals.ConfigKernel = connectionUtils.IniciarConfiguracion("configKernel/config.json", globals.ClientConfig)
-
-// 	if globals.ConfigKernel != nil {
-// 		switch globals.ConfigKernel.LogLevel {
-// 		case "INFO":
-// 			slog.SetLogLoggerLevel(slog.LevelInfo)
-// 		case "WARN":
-// 			slog.SetLogLoggerLevel(slog.LevelWarn)
-// 		case "ERROR":
-// 			slog.SetLogLoggerLevel(slog.LevelError)
-// 		case "DEBUG":
-// 			slog.SetLogLoggerLevel(slog.LevelDebug)
-// 		default:
-// 			slog.SetLogLoggerLevel(slog.LevelDebug)
-// 		}
-// 		ProcesoInicial()
-// 		if globals.ClientConfig.
-// 	}
-// }
 //---------------PROCESOINICIAL---------------
 
 func ProcesoInicial() {
 	// Validación de argumentos
 	if len(os.Args) < 3 {
-		fmt.Println("Uso: <ejecutable> <archivo_pseudocodigo> <tamaño_memoria>")
-		os.Exit(1)
-	}
+        Logger.Error("Uso: <ejecutable> <archivo_pseudocodigo> <tamaño_memoria>")
+        os.Exit(1)
+    }
 
 	archivo := os.Args[1]
 	tamanioStr := os.Args[2]
 
 	tamanioarchivo, err := strconv.Atoi(tamanioStr)
 	if err != nil {
-		log.Fatalf("Tamaño inválido: %s", err)
+		Logger.Error("Tamaño inválido: " + err.Error())
+		os.Exit(1)
 	}
 
 	// Crear el proceso inicial (estructura PCB + metadatos)
@@ -173,13 +199,15 @@ func ProcesoInicial() {
 
 	// Encolar directamente en NEW
 	ColasEstados[ESTADO_NEW].Encolar(primerproceso)
-	log.Printf("Proceso inicial <%d> encolado en estado NEW", primerproceso.Pcb.Pid)
+	Logger.Info(fmt.Sprintf("Proceso inicial <%d> encolado en estado NEW", primerproceso.Pcb.Pid))
 
 	// Avisar al planificador que hay un proceso esperando en NEW
 	select {
 	case MemoriaDisponible <- struct{}{}:
+	Logger.Debug("Se informó al planificador que hay un proceso nuevo en NEW")
 	default:
 		// Si ya había un planificador bloqueado esperando, no hace falta hacer nada
+		Logger.Debug("No se informó al planificador que hay un proceso nuevo en NEW ya que no era necesario")
 	}
 }
 
@@ -188,13 +216,15 @@ var IniciarLargoPlazoChan = make(chan struct{})
 
 func InicializarLargoPlazo() {
 	go func() {
-		fmt.Println("Presione Enter")
+		Logger.Info("Presione Enter")
 		bufio.NewReader(os.Stdin).ReadBytes('\n')
 		IniciarLargoPlazoChan <- struct{}{}
+		Logger.Debug("Mensaje enviado (chan) para inicializar plan. largo plazo")
 	}()
 	ConfigKernel := globals.ClientConfig
 	if ConfigKernel == nil {
-		log.Fatalf("Error al inicializar configuracion")
+		Logger.Error("Error al inicializar configuración: configuración no cargada")
+		panic("Error fatal: configuración inválida")
 	}
 	switch ConfigKernel.ReadyIngressAlgorithm {
 	case "FIFO":
@@ -202,21 +232,24 @@ func InicializarLargoPlazo() {
 	case "PMCP":
 		go PlanificarLPConPMCP()
 	default:
-		log.Printf("Algoritmo de planificación no válido: %s", ConfigKernel.ReadyIngressAlgorithm)
+		Logger.Error(fmt.Sprintf("Algoritmo de planificación no válido: %s", ConfigKernel.ReadyIngressAlgorithm))
+		panic("Error fatal: algoritmo de planificación inválido")
 	}
 }
 
 func PlanificarLPConFIFO() {
 	go func() {
 		<-IniciarLargoPlazoChan
+		Logger.Debug("Se inicializó Largo Plazo con FIFO")
 		for {
 			<-MemoriaDisponible // Espera hasta que Memoria libere espacio
+			Logger.Debug("Se recibió mensaje de Memoria Liberada")
 
-			log.Println("Memoria liberó espacio, buscando proceso en NEW...")
 			proceso := ColasEstados[ESTADO_NEW].PrimeroCola()
 			if proceso != nil {
-
+				Logger.Debug("Se encontró proceso en NEW para encolar en READY")
 				if RealizarHandshakeMemoria(proceso) {
+					Logger.Debug("Hay espacio en Memoria para el proceso, se procede a encolar en READY")
 					// Medir duración en NEW antes de sacarlo
 					duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
 					ActualizarMetricas(&proceso.Pcb, ESTADO_NEW, int(duracion.Milliseconds()))
@@ -224,15 +257,19 @@ func PlanificarLPConFIFO() {
 					// Sacar de NEW y poner en READY
 					ColasEstados[ESTADO_NEW].Desencolar()
 					ColasEstados[ESTADO_READY].Encolar(proceso)
-					log.Printf("## (<PID:%d>) Pasa del estado NEW al estado READY", proceso.Pcb.Pid)
-					// Avisamos que hay proceso listo
+					Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado NEW al estado READY", proceso.Pcb.Pid))
+					// Avisamos que hay proceso nuevo en READY
 					select {
 					case ReadyChan <- struct{}{}:
+						Logger.Debug("Se informó que hay un proceso nuevo en READY")
 					default:
+						Logger.Warn("No se pudo enviar mensaje al canal: canal bloqueado o lleno")					
 					}
 				} else {
-					log.Printf("Memoria sigue sin espacio para el proceso <%d>, se vuelve a esperar...", proceso.Pcb.Pid)
+					Logger.Debug(fmt.Sprintf(("Memoria sigue sin espacio para el proceso <%d>, se vuelve a esperar...", proceso.Pcb.Pid))
 				}
+			} else {
+				Logger.Debug("No hay procesos en NEW")
 			}
 		}
 	}()
@@ -244,10 +281,12 @@ func PlanificarLPConPMCP() {
 		for {
 			select {
 			case <-NuevoProcesoEnNew: //espera a que metan algo en NEW
+				Logger.Debug("Se recibió notificación de proceso nuevo en NEW")
 				ColasEstados[ESTADO_READY].mutex.Lock()                                                //quizas hay que usar otro tipo de semaforo para que no llegue a encolar otro antes de hacer esto
 				proceso := ColasEstados[ESTADO_NEW].procesos[len(ColasEstados[ESTADO_NEW].procesos)-1] //ultimo proceso encolado
 
 				if RealizarHandshakeMemoria(proceso) {
+					Logger.Debug("Hay espacio en Memoria para el proceso, se procede a encolar en READY")
 					// Medir duración en NEW antes de sacarlo
 					duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
 					ActualizarMetricas(&proceso.Pcb, ESTADO_NEW, int(duracion.Milliseconds()))
