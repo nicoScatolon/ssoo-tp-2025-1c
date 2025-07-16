@@ -24,28 +24,38 @@ var ClientConfig *Config
 
 //============ Estructuras ===========================
 
-type InfoProceso struct {
-	Pcb             PCB         `json:"pcb"`
-	Tamanio         int         `json:"tamanio"`
-	IndicesPorPagina [][]int 	`json:"indicesPorPagina"`
-}
-type Proceso struct {
-	Pcb             PCB         `json:"pcb"`
-	Tamanio         int         `json:"tamanio"`
-	Path            string      `json:"path"`
-	TablaDePaginas  *TablaNivel  // Raíz de la tabla de páginas
-	PaginasTotales  int          // Cantidad total de páginas que usa el proceso
-	PaginasEnSwap   map[int]int  // página lógica -> offset en SWAP (si está suspendido)
-	IndicesPorPagina [][]int   	`json:"indicesPorPagina"`
+//del Handshake con Kernel
+type InfoInstruccionesProceso struct {
+	Pcb     PCB    `json:"pcb"`
+	Tamanio int    `json:"tamanio"`
+	Path    string `json:"path"`
 }
 
+//del Handshake con CPU
+type InfoProceso struct {
+	Pcb             PCB         `json:"pcb"`
+	Tamanio         int         `json:"tamanio"` //en Bytes
+	IndicesPorPagina [][]int 	`json:"indicesPorPagina"`
+}
+
+// type Proceso struct {
+// 	Pcb             PCB         `json:"pcb"`
+// 	Tamanio         int         `json:"tamanio"`
+// 	Path            string      `json:"path"`
+// 	TablaDePaginas  *TablaNivel  // Raíz de la tabla de páginas
+// 	PaginasTotales  int          // Cantidad total de páginas que usa el proceso
+// 	IndicesPorPagina [][]int   	`json:"indicesPorPagina"`
+// }
+
 type PCB struct {
-	Pid                 int                `json:"pid"`
-	Pc                  int                `json:"pcb"`
-	Mtiempo             [TOTAL_ESTADOS]int `json:"mt"`
-	Mestado             [TOTAL_ESTADOS]int `json:"me"`
-	TiempoEstado        int64
-	TiempoEntradaEstado time.Time
+    Pid                 int                `json:"pid"`
+    Pc                  int                `json:"pcb"`
+    Mtiempo             [TOTAL_ESTADOS]int `json:"mt"`
+    Mestado             [TOTAL_ESTADOS]int `json:"me"`
+    TiempoEstado        int64
+    TiempoEntradaEstado time.Time
+    Motivo              string
+    Estimacion          float64
 }
 
 type EntradaTabla struct {
@@ -56,11 +66,9 @@ type EntradaTabla struct {
 
 type TablaNivel map[int]*EntradaTabla
 
-
 type TablaPorProceso struct{
 	TablaRaiz TablaNivel
 	PaginasTotales int
-	PaginasEnSwap  map[int]int
 	//logs metricas
 }
 
@@ -110,7 +118,7 @@ var MemoriaFisica []byte //Un slice (vector) de la memoria fisica
 // Tablas de páginas
 var TablasDeMemoria = make(map[int]*TablaPorProceso) //Tabla de PID a Tabla Raiz del proceso
 
-// Instrucciones por proceso, archivo de pseudocódigo
+// Instrucciones por proceso (pid), archivo de pseudocódigo
 var InstruccionesPorProceso = make(map[int][]string)
 
 
