@@ -17,3 +17,5 @@ type Config struct {
 }
 
 var ConfigCPU *Config
+
+var IdCPU string

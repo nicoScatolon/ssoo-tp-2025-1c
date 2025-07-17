@@ -16,10 +16,11 @@ func main() {
 		log.Fatalln("Debe indicar un Identificador CPU.")
 	}
 	identificadorCPU := os.Args[1]
-
-	utils.ConfigurarLogger(identificadorCPU)
+	globals.IdCPU = identificadorCPU
 
 	utils.IniciarConfiguracionCPU()
+	utils.ConfigurarLogger(identificadorCPU)
+
 	puerto := globals.ConfigCPU.PuertoCPU
 
 	log.Println("CPU iniciado")
@@ -27,6 +28,8 @@ func main() {
 	mux := http.NewServeMux()
 
 	http.HandleFunc("/dispatch", utils.HandleDispatch)
+	mux.HandleFunc("/continuar", utils.HandleContinuar)
+	mux.HandleFunc("/interrupt", utils.HandleInterrupt)
 
 	utils.RealizarHandshake(identificadorCPU)
 
