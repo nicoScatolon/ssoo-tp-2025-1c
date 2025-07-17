@@ -453,7 +453,8 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := LiberarMemoriaSwap(pid); err != nil {
+
+	if err := EliminarProcesoDeSwap(pid) ; err != nil {
 		log.Printf("error al liberar memoria en SWAP del proceso PID %d: %s", pid, err)
 		http.Error(w, "error al liberar memoria en SWAP", http.StatusInternalServerError)
 		return
@@ -467,6 +468,39 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 	log.Printf("Proceso PID %d finalizado correctamente", pid)
 	w.WriteHeader(http.StatusOK)
 }
+
+func EliminarProcesoDeSwap (pid int) error{
+	globals.MutexArchivoSwap.Lock()
+	defer globals.MutexArchivoSwap.Unlock()
+
+	path := globals.ClientConfig.SwapfilePath
+
+	file, err := os.OpenFile(path, os.O_RDWR, 0666)
+	if err != nil {
+		return fmt.Errorf("error al abrir archivo SWAP: %s", err)
+	}
+	defer file.Close()
+
+	mapaSwap, err := CargarMapaDeSwap(pid)
+	if err != nil {
+		return fmt.Errorf("error al cargar mapa de SWAP para PID %d: %s", pid, err)
+	}
+
+	if _, err := file.Seek(int64(mapaSwap.Base), io.SeekStart); err != nil {
+		return fmt.Errorf("error al posicionarse en SWAP: %s", err)
+	}
+
+	if err := LimpiarRangoEnArchivo(file, mapaSwap.Base, mapaSwap.Limite); err != nil {
+		return  err
+	}
+
+	if err := LiberarMemoriaSwap(pid); err != nil {
+		return  err
+	}
+	return nil
+}
+
+
 
 //===========Memoria Sistema=========================
 
@@ -604,7 +638,7 @@ func GuardarProcesoEnSwap(pid int) error {
 	}
 
 	// Guardar en el mapa de procesos en SWAP
-	GuardarEnMapaDeSwap(pid, int(base), int(limite))
+	GuardarEnMapaDeSwap(pid, base, limite)
 
 	log.Printf("proceso PID %d guardado correctamente en SWAP", pid)
 	return nil
@@ -636,7 +670,7 @@ func EscribirMarcosSecuencialmente(file *os.File, pid int) error {
 	return nil
 }
 
-func GuardarEnMapaDeSwap(pid int, base int, limite int) {
+func GuardarEnMapaDeSwap(pid int, base int64, limite int64) {
 	globals.MutexArchivoSwap.Lock()
 	defer globals.MutexArchivoSwap.Unlock()
 
@@ -682,7 +716,7 @@ func CargarProcesoDesdeSwap(pid int) error {
 		return fmt.Errorf("error al posicionarse en SWAP: %s", err)
 	}
 
-	datosProceso, err := LeerProcesoDesdeSWAP(file, mapaSwap.Limite-mapaSwap.Base)
+	datosProceso, err := LeerProcesoDesdeSWAP(file, mapaSwap.Limite - mapaSwap.Base)
 	if err != nil {
 		return err
 	}
@@ -690,15 +724,14 @@ func CargarProcesoDesdeSwap(pid int) error {
 	if err := RecorrerYEscribirMarcos(pid, datosProceso); err != nil {
 		return err
 	}
-
-	CompactarSwap(file, int64(mapaSwap.Base), int64(mapaSwap.Limite))
+	LimpiarRangoEnArchivo(file, mapaSwap.Base, mapaSwap.Limite)
 	LiberarMemoriaSwap(pid)
 
 	log.Printf("Proceso PID %d cargado desde SWAP (fue eliminado del archivo)", pid)
 	return nil
 }
 
-func LeerProcesoDesdeSWAP(file *os.File, size int) ([]byte, error) {
+func LeerProcesoDesdeSWAP(file *os.File, size int64) ([]byte, error) {
 
 	pathBytes := make([]byte, size)
 	if _, err := io.ReadFull(file, pathBytes); err != nil {
@@ -735,46 +768,6 @@ func RecorrerYEscribirMarcos(pid int, contenido []byte) error{
 	return nil
 }
 
-func CompactarSwap(file *os.File, base int64, limite int64) error {
-	globals.MutexArchivoSwap.Lock()
-	defer globals.MutexArchivoSwap.Unlock()
-
-    //Obtener tamaño total del archivo
-    info, err := file.Stat()
-    if err != nil {
-        return fmt.Errorf("stat de archivo: %w", err)
-    }
-    tamTotal := info.Size()
-
-    //Leer lo que queda después de la región a eliminar
-    finalRegion := base + limite
-    if finalRegion > tamTotal {
-        return fmt.Errorf("base+limite fuera de rango: %d > %d", finalRegion, tamTotal)
-    }
-    if _, err := file.Seek(finalRegion, io.SeekStart); err != nil {
-        return fmt.Errorf("seek al final de la región: %w", err)
-    }
-    restos := make([]byte, tamTotal-finalRegion)
-    if _, err := io.ReadFull(file, restos); err != nil {
-        return fmt.Errorf("lectura de datos posteriores: %w", err)
-    }
-
-    //Volver a 'base' y sobreescribir con esos bytes
-    if _, err := file.Seek(base, io.SeekStart); err != nil {
-        return fmt.Errorf("seek a base: %w", err)
-    }
-    if _, err := file.Write(restos); err != nil {
-        return fmt.Errorf("escritura de datos compactados: %w", err)
-    }
-
-    //Truncar para achicar el archivo en 'limite' bytes
-    if err := file.Truncate(tamTotal - limite); err != nil {
-        return fmt.Errorf("truncate final: %w", err)
-    }
-
-    return nil
-}
-
 func LiberarMemoriaSwap(pid int) error {
 	globals.MutexArchivoSwap.Lock()
 	defer globals.MutexArchivoSwap.Unlock()
@@ -791,7 +784,27 @@ func LiberarMemoriaSwap(pid int) error {
 	return nil
 }
 
+func LimpiarRangoEnArchivo(file *os.File, base int64, limite int64) error {
+	longitud := limite - base
+	// Crear un slice lleno de ceros
+	espacioVacio := make([]byte, longitud)
+
+	// Posicionarse en el offset base
+	if _, err := file.Seek(base, io.SeekStart); err != nil {
+		return fmt.Errorf("error al posicionarse en archivo: %s", err)
+	}
+
+	// Escribir los ceros
+	if _, err := file.Write(espacioVacio); err != nil {
+		return fmt.Errorf("error al sobrescribir el archivo: %s", err)
+	}
+
+	return nil
+}
+
 //========== Memory DUMP ============================
+
+
 //========== Otros ===================================
 
 func ConfigurarLogger() {

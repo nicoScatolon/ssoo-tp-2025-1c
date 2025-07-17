@@ -81,8 +81,8 @@ type ProcesoSWAP struct {
 
 type InfoProcesoSWAP struct {
 	Pid         int
-	Base 	  	int
-	Limite 	  	int
+	Base 	  	int64
+	Limite 	  	int64
 }
 
 type PCBSWAP struct {
