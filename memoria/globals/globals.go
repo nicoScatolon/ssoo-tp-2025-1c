@@ -38,14 +38,6 @@ type InfoProceso struct {
 	IndicesPorPagina [][]int 	`json:"indicesPorPagina"`
 }
 
-// type Proceso struct {
-// 	Pcb             PCB         `json:"pcb"`
-// 	Tamanio         int         `json:"tamanio"`
-// 	Path            string      `json:"path"`
-// 	TablaDePaginas  *TablaNivel  // Raíz de la tabla de páginas
-// 	PaginasTotales  int          // Cantidad total de páginas que usa el proceso
-// 	IndicesPorPagina [][]int   	`json:"indicesPorPagina"`
-// }
 
 type PCB struct {
     Pid                 int                `json:"pid"`
@@ -60,8 +52,8 @@ type PCB struct {
 
 type EntradaTabla struct {
 	Presente    bool
-	Marco       int         // Si está presente, a qué marco apunta
-	Subtabla    *TablaNivel // nil si es el último nivel
+	Marco       int         // Si esta presente, a que marco apunta
+	Subtabla    *TablaNivel // nil si es el ultimo nivel
 }
 
 type TablaNivel map[int]*EntradaTabla
@@ -72,12 +64,6 @@ type TablaPorProceso struct{ //una por PID
 	//logs metricas
 }
 
-type ProcesoSWAP struct {
-	Pcb         PCBSWAP
-	Tamanio     int32
-	PathLen     int32 
-	PaginasTot  int32
-}
 
 type InfoProcesoSWAP struct {
 	Pid         int
@@ -85,18 +71,9 @@ type InfoProcesoSWAP struct {
 	Limite 	  	int64
 }
 
-type PCBSWAP struct {
-	Pid                 int32
-	Pc                  int32
-	Mtiempo             [5]int32
-	Mestado             [5]int32
-	TiempoEstado        int64
-	TiempoEntradaEstado int64
-}
-
 
 type Metricas struct {
-    AccesosTP	     int // Cantidad de accesos a Tablas de Páginas
+    AccesosTP	     int // Cantidad de accesos a Tablas de Paginas
     Instrucciones    int // Cantidad de instrucciones solicitadas
     BajadasSwap      int // Cantidad de bajadas a SWAP (descargas)
     SubidasMemoria   int // Cantidad de subidas a memoria principal
@@ -106,7 +83,6 @@ type Metricas struct {
 
 //====================================================
 
-
 const TOTAL_ESTADOS = 8 //se harcodea el valor (viene asi desde kernel)
 
 
@@ -115,10 +91,10 @@ const TOTAL_ESTADOS = 8 //se harcodea el valor (viene asi desde kernel)
 var MemoriaFisica []byte //Un slice (vector) de la memoria fisica
 
 
-// Tablas de páginas
+// Tablas de paginas
 var TablasDeMemoria = make(map[int]*TablaPorProceso) //Tabla de PID a Tabla Raiz del proceso
 
-// Instrucciones por proceso (pid), archivo de pseudocódigo
+// Instrucciones por proceso (pid), archivo de pseudocodigo
 var InstruccionesPorProceso = make(map[int][]string)
 
 
@@ -134,7 +110,7 @@ var MutexMetricasPorProceso sync.RWMutex
 var MutexArchivoSwap sync.Mutex
 var MutexProcesosEnSwap sync.RWMutex
 
-// Métricas por proceso (PID, métricas)
+// Metricas por proceso (PID, metricas)
 var MetricasPorProceso = make(map[int]Metricas)
 
 // Procesos en SWAP

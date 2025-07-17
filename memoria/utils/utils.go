@@ -5,21 +5,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"strconv"
+	"log/slog"
+	"time"
+	"path/filepath"
+
 
 	"github.com/sisoputnfrba/tp-golang/memoria/globals"
 	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
-// --- Inicialización del Proceso ---
+// --- Inicializacin del Proceso ---
 func InicializarProceso(w http.ResponseWriter, r *http.Request) {
 	var info globals.InfoProceso
 
 	if err := json.NewDecoder(r.Body).Decode(&info); err != nil {
-		log.Printf("error al decodificar JSON de inicialización: %s", err)
+		Logger.Error(fmt.Sprintf("error al decodificar JSON de inicializacion: %s", err))
 		http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
 		return
 	}
@@ -30,7 +33,7 @@ func InicializarProceso(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	log.Printf("proceso PID %d inicializado correctamente en memoria", info.Pcb.Pid)
+	Logger.Info(fmt.Sprintf("## PID: %d - Proceso Creado - Tamanio: %d", info.Pcb.Pid, info.Tamanio))
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
 }
@@ -39,7 +42,7 @@ func InicializarProceso(w http.ResponseWriter, r *http.Request) {
 func InicializarProcesoEnMemoria(info globals.InfoProceso) bool {
 	// Validacion: asegurar estructuras inicializadas
 	if globals.MemoriaFisica == nil || globals.TotalFrames == 0 || len(globals.BitmapMarcos) == 0 {
-		log.Printf("[PID %d] estructuras de memoria no inicializadas", info.Pcb.Pid)
+		Logger.Error(fmt.Sprintf("[PID %d] estructuras de memoria no inicializadas", info.Pcb.Pid))
 		return false
 	}
 	pid := info.Pcb.Pid
@@ -47,13 +50,13 @@ func InicializarProcesoEnMemoria(info globals.InfoProceso) bool {
 
 	paginasNecesarias, err := CalcularMarcosNecesarios(tamanio, globals.ClientConfig.PageSize)
 	if err != nil {
-		log.Printf("error al calcular paginas: %s", err)
+		Logger.Error(fmt.Sprintf("error al calcular paginas: %s", err))
 		return false
 	}
 	marcosLibres := ContarMarcosLibres()
 
 	if marcosLibres < paginasNecesarias {
-		log.Printf("[PID %d] no hay marcos suficientes: necesita %d, hay %d", pid, paginasNecesarias, marcosLibres)
+		Logger.Warn(fmt.Sprintf("[PID %d] no hay marcos suficientes: necesita %d, hay %d", pid, paginasNecesarias, marcosLibres))
 		return false
 	}
 
@@ -61,15 +64,15 @@ func InicializarProcesoEnMemoria(info globals.InfoProceso) bool {
 	marcosReservados := make([]int, 0, paginasNecesarias)
 
 	for pagina := 0; pagina < paginasNecesarias; pagina++ {
-		marco, ok := ReservarYDevolverMarcoLibre()
-		if !ok {
-			log.Printf("[PID %d] no se pudo reservar marco para pagina %d", pid, pagina)
+		marco, err := ReservarYDevolverMarcoLibre()
+		if err!=nil {
+			Logger.Error(fmt.Sprintf("[PID %d] no se pudo reservar marco para pagina {%d}, %s", pid, pagina,err))
 			LiberarMarcos(marcosReservados)
 			return false
 		}
 
 		if pagina >= len(info.IndicesPorPagina) {
-			log.Printf("[PID %d] no hay indices suficientes para pagina %d", pid, pagina)
+			Logger.Error(fmt.Sprintf("[PID %d] no hay indices suficientes para pagina %d", pid, pagina))
 			LiberarMarcos(marcosReservados)
 			return false
 		}
@@ -77,12 +80,12 @@ func InicializarProcesoEnMemoria(info globals.InfoProceso) bool {
 
 		err = AsignarPagina(tablaRaiz, indices, marco)
 		if err != nil {
-			log.Printf("[PID %d] Error al asignar pagina %d: %s", pid, pagina, err)
+			Logger.Error(fmt.Sprintf("[PID %d] Error al asignar pagina %d: %s", pid, pagina, err))
 			LiberarMarcos(marcosReservados)
 			return false
 		}
 		marcosReservados = append(marcosReservados, marco)
-		log.Printf("[PID %d] asignada pagina %d al marco %d", pid, pagina, marco)
+		Logger.Debug(fmt.Sprintf("[PID %d] asignada pagina %d al marco %d", pid, pagina, marco))
 	}
 
 	globals.MutexTablasDeMemoria.Lock()
@@ -91,6 +94,8 @@ func InicializarProcesoEnMemoria(info globals.InfoProceso) bool {
 		PaginasTotales: paginasNecesarias,
 	}
 	globals.MutexTablasDeMemoria.Unlock()
+
+	
 
 	return true
 }
@@ -109,10 +114,12 @@ func ObtenerMarco(n int) ([]byte, error) {
 	inicio := n * globals.ClientConfig.PageSize
 	fin := inicio + globals.ClientConfig.PageSize
 
+	Logger.Info(fmt.Sprintf("## PID: <PID> - Lectura - Dir. Fisica: %d - Tamanio: %d", n*globals.ClientConfig.PageSize, globals.ClientConfig.PageSize))
+
 	return globals.MemoriaFisica[inicio:fin], nil
 }
 
-func EscribirMarcoCompleto (marco int, contenido []byte) error{
+func EscribirMarcoCompleto (marco int,pid int, contenido []byte) error{
 	globals.MutexMemoriaFisica.Lock()
 	defer globals.MutexMemoriaFisica.Unlock()
 
@@ -128,6 +135,8 @@ func EscribirMarcoCompleto (marco int, contenido []byte) error{
 	fin := inicio + globals.ClientConfig.PageSize
 	
 	copy(globals.MemoriaFisica[inicio:fin], contenido)
+
+	Logger.Info(fmt.Sprintf("## PID: %d - Escritura - Dir. Fisica: %d - Tamanio: %d", pid, marco*globals.ClientConfig.PageSize, globals.ClientConfig.PageSize))
 	return nil
 }
 
@@ -161,7 +170,7 @@ func LiberarMarcos(marcos []int) bool {
 	for _, m := range marcos {
 		err := LiberarMarco(m)
 		if err != nil {
-			log.Printf("error al liberar marco %d: %s", m, err)
+			Logger.Error(fmt.Sprintf("error al liberar marco %d: %s", m, err))
 		}
 	}
 	return true
@@ -248,7 +257,7 @@ func ObtenerMarcoFisico(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]int{"marco": marco}
 	json.NewEncoder(w).Encode(resp)
 
-	log.Printf("PID %d - marco obtenido desde índices %v: %d", peticion.Pid, peticion.Indices, marco)
+	Logger.Debug(fmt.Sprintf("PID %d - marco obtenido desde indices %v: %d", peticion.Pid, peticion.Indices, marco))
 }
 
 // ObtenerMarcoDesdeIndices recibe un PID y un slice de indices jerarquicos
@@ -258,7 +267,7 @@ func ObtenerMarcoDesdeIndices(pid int, indices []int) (int, error) {
 	proceso, ok := globals.TablasDeMemoria[pid]
 	globals.MutexTablasDeMemoria.RUnlock()
 	if !ok {
-		return -1, fmt.Errorf("no se encontró el proceso con PID %d", pid)
+		return -1, fmt.Errorf("no se encontro el proceso con PID %d", pid)
 	}
 
 	tabla := proceso.TablaRaiz
@@ -268,7 +277,7 @@ func ObtenerMarcoDesdeIndices(pid int, indices []int) (int, error) {
 		entrada, ok := tabla[indice]
 
 		if !ok || !entrada.Presente {
-			return -1, fmt.Errorf("entrada no presente en nivel %d, índice %d", i, indice)
+			return -1, fmt.Errorf("entrada no presente en nivel %d, indice %d", i, indice)
 		}
 
 		if i == len(indices)-1 {
@@ -334,12 +343,12 @@ func CalcularMarcosNecesarios(tamanio int, pageSize int) (int, error) {
 	return tamanio/pageSize + 1, nil
 }
 
-// --- Suspensión del Proceso ---
+// --- Suspension del Proceso ---
 func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	var pid int
 
 	if err := json.NewDecoder(r.Body).Decode(&pid); err != nil {
-		log.Printf("error al decodificar JSON de suspensión: %s", err)
+		Logger.Error(fmt.Sprintf("error al decodificar JSON de suspension: %s", err))
 		http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
 		return
 	}
@@ -349,7 +358,7 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	_, ok := globals.TablasDeMemoria[pid]
 	globals.MutexTablasDeMemoria.RUnlock()
 	if !ok {
-		log.Printf("proceso PID %d no encontrado para suspensión", pid)
+		Logger.Error(fmt.Sprintf("proceso PID %d no encontrado para suspension", pid))
 		http.Error(w, "proceso no encontrado", http.StatusNotFound)
 		return
 	}
@@ -357,19 +366,19 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	// Guardar el proceso en SWAP primero para no perder datos
 	err := GuardarProcesoEnSwap(pid)
 	if err != nil {
-		log.Printf("error al guardar el proceso PID %d en SWAP: %s", pid, err)
+		Logger.Error(fmt.Sprintf("error al guardar el proceso PID %d en SWAP: %s", pid, err))
 		http.Error(w, "error al guardar en SWAP", http.StatusInternalServerError)
 		return
 	}
 
 	// Luego liberar la memoria
 	if err := LiberarMemoriaFisica(pid); err != nil {
-		log.Printf("error al liberar memoria del proceso PID %d: %s", pid, err)
+		Logger.Error(fmt.Sprintf("error al liberar memoria del proceso PID %d: %s", pid, err))
 		http.Error(w, "error al liberar memoria", http.StatusInternalServerError)
 		return
 	}
 
-	log.Printf("Proceso PID %d suspendido correctamente", pid)
+	Logger.Info(fmt.Sprintf("Proceso PID %d suspendido correctamente", pid))
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -382,7 +391,7 @@ func LiberarMemoriaFisica(pid int) error {
 
 	ok := LiberarMarcos(marcos)
 	if !ok {
-		return fmt.Errorf("error al liberar uno o más marcos del proceso PID %d", pid)
+		return fmt.Errorf("error al liberar uno o mas marcos del proceso PID %d", pid)
 	}
 
 	paginasTotales := globals.TablasDeMemoria[pid].PaginasTotales
@@ -390,48 +399,48 @@ func LiberarMemoriaFisica(pid int) error {
 		return fmt.Errorf("no se liberaron todos los marcos del proceso PID %d, se liberaron %d de %d", pid, len(marcos), paginasTotales)
 	}
 
-	log.Printf("memoria liberada para el proceso PID %d", pid)
+	Logger.Debug(fmt.Sprintf("memoria liberada para el proceso PID %d", pid))
 
 	return nil
 }
 
-// --- Des-Suspensión del Proceso ---
+// --- Des-Suspension del Proceso ---
 func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	var pid int
 
-	if err := json.NewDecoder(r.Body).Decode(pid); err != nil {
-		log.Printf("error al decodificar JSON de des-suspensión: %s", err)
+	if err := json.NewDecoder(r.Body).Decode(&pid); err != nil {
+		Logger.Error(fmt.Sprintf("error al decodificar JSON de des-suspension: %s", err))
 		http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
 		return
 	}
 
-	// Verificar si el proceso ya está en memoria
+	// Verificar si el proceso ya esta en memoria
 	globals.MutexTablasDeMemoria.RLock()
 	_, ok := globals.TablasDeMemoria[pid]
 	globals.MutexTablasDeMemoria.RUnlock()
 	if ok {
-		log.Printf("proceso PID %d ya está en memoria, no se puede des-suspender", pid)
+		Logger.Warn(fmt.Sprintf("proceso PID %d ya esta en memoria, no se puede des-suspender", pid))
 		http.Error(w, "proceso ya en memoria", http.StatusConflict)
 		return
 	}
 
 	// Cargar el proceso desde SWAP
 	if err := CargarProcesoDesdeSwap(pid); err != nil {
-		log.Printf("error al cargar el proceso PID %d desde SWAP", pid)
+		Logger.Error(fmt.Sprintf("error al cargar el proceso PID %d desde SWAP", pid))
 		http.Error(w, "error al cargar desde SWAP", http.StatusInternalServerError)
 		return
 	}
 
-	log.Printf("Proceso PID %d des-suspendido correctamente", pid)
+	Logger.Info(fmt.Sprintf("Proceso PID %d des-suspendido correctamente", pid))
 	w.WriteHeader(http.StatusOK)
 }
 
-// --- Finalización del Proceso ---
+// --- Finalizacion del Proceso ---
 func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 	var pid int
 
 	if err := json.NewDecoder(r.Body).Decode(&pid); err != nil {
-		log.Printf("error al decodificar JSON de finalización: %s", err)
+		Logger.Error(fmt.Sprintf("error al decodificar JSON de finalizacion: %s", err))
 		http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
 		return
 	}
@@ -441,21 +450,21 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 	_, ok := globals.TablasDeMemoria[pid]
 	globals.MutexTablasDeMemoria.RUnlock()
 	if !ok {
-		log.Printf("proceso PID %d no encontrado para finalización", pid)
+		Logger.Error(fmt.Sprintf("proceso PID %d no encontrado para finalizacion", pid))
 		http.Error(w, "proceso no encontrado", http.StatusNotFound)
 		return
 	}
 
 	// Liberar la memoria del proceso
 	if err := LiberarMemoriaFisica(pid); err != nil {
-		log.Printf("error al liberar memoria del proceso PID %d: %s", pid, err)
+		Logger.Error(fmt.Sprintf("error al liberar memoria del proceso PID %d: %s", pid, err))
 		http.Error(w, "error al liberar memoria", http.StatusInternalServerError)
 		return
 	}
 
 
 	if err := EliminarProcesoDeSwap(pid) ; err != nil {
-		log.Printf("error al liberar memoria en SWAP del proceso PID %d: %s", pid, err)
+		Logger.Error(fmt.Sprintf("error al liberar memoria en SWAP del proceso PID %d: %s", pid, err))
 		http.Error(w, "error al liberar memoria en SWAP", http.StatusInternalServerError)
 		return
 	}
@@ -465,7 +474,18 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 	delete(globals.TablasDeMemoria, pid)
 	globals.MutexTablasDeMemoria.Unlock()
 
-	log.Printf("Proceso PID %d finalizado correctamente", pid)
+	met:=globals.MetricasPorProceso[pid]
+	Logger.Info(fmt.Sprintf(
+    "## PID: %d - Proceso Destruido - Metricas - Acc.T.Pag: %d; Inst.Sol.: %d; Baj.SWAP: %d; Sub.Mem.Prin.: %d; Lec.Mem.: %d; Esc.Mem.: %d",
+		pid,
+    	met.AccesosTP,
+    	met.Instrucciones,
+    	met.BajadasSwap,
+    	met.SubidasMemoria,
+    	met.Lecturas,
+    	met.Escrituras,
+		))
+
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -501,7 +521,6 @@ func EliminarProcesoDeSwap (pid int) error{
 }
 
 
-
 //===========Memoria Sistema=========================
 
 // Leer archivo de pseudocodigo, se recibe un Handshake desde kernell
@@ -509,7 +528,7 @@ func LeerInstruccionesProceso(w http.ResponseWriter, r *http.Request) {
 	var infoProceso globals.InfoInstruccionesProceso
 
 	if err := json.NewDecoder(r.Body).Decode(&infoProceso); err != nil {
-		log.Printf("Error al decodificar handshake: %s", err)
+		Logger.Error(fmt.Sprintf("Error al decodificar handshake: %s", err))
 		http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
 		return
 	}
@@ -518,14 +537,14 @@ func LeerInstruccionesProceso(w http.ResponseWriter, r *http.Request) {
 	file, err := os.Open(infoProceso.Path)
 
 	if err != nil {
-		log.Printf("error al abrir archivo %s: %v", infoProceso.Path, err)
+		Logger.Error("error al abrir archivo %s: %v", infoProceso.Path, err)
 		http.Error(w, "no se pudo abrir el archivo", http.StatusInternalServerError)
 		return
 	}
 
 	defer file.Close()
 
-	// Leer línea por línea
+	// Leer linea por linea
 	var instrucciones []string
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
@@ -533,7 +552,7 @@ func LeerInstruccionesProceso(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := scanner.Err(); err != nil {
-		log.Printf("Error al leer archivo %s: %v", infoProceso.Path, err)
+		Logger.Error("Error al leer archivo %s: %v", infoProceso.Path, err)
 		http.Error(w, "error al leer el archivo", http.StatusInternalServerError)
 		return
 	}
@@ -544,7 +563,7 @@ func LeerInstruccionesProceso(w http.ResponseWriter, r *http.Request) {
 	globals.MutexInstruccionesPorProceso.Unlock()
 
 	//log de proceso creado
-	log.Printf("Archivo cargado: PID %d, %d instrucciones", infoProceso.Pcb.Pid, len(instrucciones))
+	Logger.Info(fmt.Sprintf("Archivo cargado: PID %d, %d instrucciones", infoProceso.Pcb.Pid, len(instrucciones)))
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -557,8 +576,8 @@ func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request) {
 
 	// Decodificar el JSON recibido
 	if err := json.NewDecoder(r.Body).Decode(&peticion); err != nil {
-		// Si el JSON no es válido o falta algún campo, responde con error(400)
-		http.Error(w, "formato inválido", http.StatusBadRequest)
+		// Si el JSON no es valido o falta algun campo, responde con error(400)
+		http.Error(w, "formato invalido", http.StatusBadRequest)
 		return
 	}
 
@@ -573,19 +592,19 @@ func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if peticion.NroInstruccion < 0 || peticion.NroInstruccion >= len(instrucciones) {
-		// Si el número de instrucción está fuera de rango, responde con error(400)
-		http.Error(w, "número de instrucción fuera de rango", http.StatusBadRequest)
+		// Si el numero de instruccion esta fuera de rango, responde con error(400)
+		http.Error(w, "numero de instruccion fuera de rango", http.StatusBadRequest)
 		return
 	}
 
-	// Si todo está bien, devuelve la instrucción solicitada
+	// Si todo esta bien, devuelve la instruccion solicitada
 	instruccion := instrucciones[peticion.NroInstruccion]
 
-	// Responde con la instrucción en formato JSON
+	// Responde con la instruccion en formato JSON
 	resp := map[string]string{"instruccion": instruccion}
 	json.NewEncoder(w).Encode(resp)
 
-	log.Printf("PID %d solicitó instrucción %d: %s", peticion.Pid, peticion.NroInstruccion, instruccion)
+	Logger.Info(fmt.Sprintf("## PID: %d - Obtener instruccion: %d - Instruccion: %s", peticion.Pid, peticion.NroInstruccion, instruccion))
 }
 
 // memoria del usuario
@@ -600,7 +619,7 @@ func ObtenerEspacioLibre(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]int{"espacioLibre": espacioLibre}
 	json.NewEncoder(w).Encode(resp)
 
-	log.Printf("Espacio libre consultado: %d bytes (%d marcos)", espacioLibre, marcosLibres)
+	Logger.Debug(fmt.Sprintf("Espacio libre consultado: %d bytes (%d marcos)", espacioLibre, marcosLibres))
 }
 
 //========== Memoria SWAP ============================
@@ -616,31 +635,31 @@ func GuardarProcesoEnSwap(pid int) error {
 	}
 	defer file.Close()
 
-	// Verificar si ya está en el mapa
+	// Verificar si ya esta en el mapa
 	if ProcesoYaExisteEnSwap(pid) {
-		return fmt.Errorf("proceso PID %d ya está en SWAP", pid)
+		return fmt.Errorf("proceso PID %d ya esta en SWAP", pid)
 	}
 
-	// Ir al final para obtener posición de inicio (base)
+	// Ir al final para obtener posicion de inicio (base)
 	base, err := file.Seek(0, io.SeekEnd)
 	if err != nil {
 		return fmt.Errorf("error al posicionarse al final del archivo SWAP: %s", err)
 	}
 
 	if err := EscribirMarcosSecuencialmente(file, pid); err != nil {
-		return fmt.Errorf("error al escribir páginas en SWAP: %s", err)
+		return fmt.Errorf("error al escribir paginas en SWAP: %s", err)
 	}
 
-	// Posición final (límite)
+	// Posicion final (limite)
 	limite, err := file.Seek(0, io.SeekCurrent)
 	if err != nil {
-		return fmt.Errorf("error al obtener la posición final del archivo SWAP: %s", err)
+		return fmt.Errorf("error al obtener la posicion final del archivo SWAP: %s", err)
 	}
 
 	// Guardar en el mapa de procesos en SWAP
 	GuardarEnMapaDeSwap(pid, base, limite)
 
-	log.Printf("proceso PID %d guardado correctamente en SWAP", pid)
+	Logger.Debug(fmt.Sprintf("proceso PID %d guardado correctamente en SWAP", pid))
 	return nil
 }
 
@@ -660,11 +679,11 @@ func EscribirMarcosSecuencialmente(file *os.File, pid int) error {
 	for i, marco := range marcos {
 		contenidoMarco, err := ObtenerMarco(marco)
 		if err != nil {
-			return fmt.Errorf("error al obtener contenido del marco %d (índice %d): %w", marco, i, err)
+			return fmt.Errorf("error al obtener contenido del marco %d (indice %d): %w", marco, i, err)
 		}
 
 		if _, err := file.Write(contenidoMarco); err != nil {
-			return fmt.Errorf("error al escribir marco %d (índice %d) en SWAP: %w", marco, i, err)
+			return fmt.Errorf("error al escribir marco %d (indice %d) en SWAP: %w", marco, i, err)
 		}
 	}
 	return nil
@@ -727,7 +746,7 @@ func CargarProcesoDesdeSwap(pid int) error {
 	LimpiarRangoEnArchivo(file, mapaSwap.Base, mapaSwap.Limite)
 	LiberarMemoriaSwap(pid)
 
-	log.Printf("Proceso PID %d cargado desde SWAP (fue eliminado del archivo)", pid)
+	Logger.Debug(fmt.Sprintf("Proceso PID %d cargado desde SWAP (fue eliminado del archivo)", pid))
 	return nil
 }
 
@@ -756,7 +775,7 @@ func RecorrerYEscribirMarcos(pid int, contenido []byte) error{
 			}
 			entrada.Marco = marco
 
-			EscribirMarcoCompleto(marco, contenido[:tamPagina])
+			EscribirMarcoCompleto(pid,marco, contenido[:tamPagina])
 			contenido = contenido[tamPagina:]
 
 		}
@@ -777,10 +796,10 @@ func LiberarMemoriaSwap(pid int) error {
 		return fmt.Errorf("proceso PID %d no encontrado en SWAP", pid)
 	}
 
-	log.Printf("liberando región SWAP: PID %d, base %d, límite %d", proc.Pid, proc.Base, proc.Limite)
+	Logger.Debug(fmt.Sprintf("liberando region SWAP: PID %d, base %d, limite %d", proc.Pid, proc.Base, proc.Limite))
 	delete(globals.ProcesosEnSwap, pid)
 
-	log.Printf("memoria SWAP liberada para el proceso PID %d", pid)
+	Logger.Debug(fmt.Sprintf("memoria SWAP liberada para el proceso PID %d", pid))
 	return nil
 }
 
@@ -803,18 +822,107 @@ func LimpiarRangoEnArchivo(file *os.File, base int64, limite int64) error {
 }
 
 //========== Memory DUMP ============================
+func MemoryDump(w http.ResponseWriter, r *http.Request){
+	var pid int
+
+	//Decodificar JSON
+	if err := json.NewDecoder(r.Body).Decode(&pid); err != nil {
+		Logger.Error(fmt.Sprintf("error al decodificar JSON de memory dump: %s", err))
+		http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
+		return
+	}
+
+	globals.MutexMemoriaFisica.Lock()
+	defer globals.MutexMemoriaFisica.Unlock()
+	_, ok := globals.TablasDeMemoria[pid]
+	if !ok{
+		http.Error(w, fmt.Sprintf("no se encontro el proceso con PID %d", pid), http.StatusNotFound)
+		return
+	}
+	Logger.Info(fmt.Sprintf("## PID: %d - Memory Dump solicitado", pid))
+	GenerarArchivoMemoryDump(pid)
+}
+
+func GenerarArchivoMemoryDump(pid int) error{
+	filepath:= globals.ClientConfig.DumpPath
+
+
+	timestamp := time.Now().Format("2006-01-02_15-04-05") // formato legible y seguro para nombres de archivo
+	fileName := fmt.Sprintf("%d-%s.dmp", pid, timestamp)
+	fullPath := filepath.Join(globals.ClientConfig.DumpPath, fileName)
+
+
+	//abrir o crear archivo dump
+	file, err := os.OpenFile(fullPath,os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0666)
+	if err!=nil{
+		return fmt.Errorf("error al abrir archivo de dump: %s",err)
+	}
+	defer file.Close()
+
+	marcos, err :=ObtenerMarcosDeProceso(pid)
+	if err != nil{
+		return fmt.Errorf("error al obtener marcos del proceso PIDF %d: %s", pid,err)
+	}
+	
+	for i, marco := range marcos {
+		contenido, err := ObtenerMarco(marco)
+		if err != nil {
+			return fmt.Errorf("error al obtener marco %d (indice %d): %w", marco, i, err)
+		}
+
+		if _, err := file.Write(contenido); err != nil {
+			return fmt.Errorf("error al escribir marco %d (indice %d) en dump: %w", marco, i, err)
+		}
+	}
+
+	Logger.Debug(fmt.Sprintf("dump generado correctamente para el proceso PID %d", pid))
+	return nil
+}
 
 
 //========== Otros ===================================
 
+var Logger *slog.Logger
+
 func ConfigurarLogger() {
-	logFile, err := os.OpenFile("logsMemoria.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
+	nombreArchivo := "logs/memoria.log"
+
+	err := os.MkdirAll("logs", os.ModePerm)
 	if err != nil {
+		Logger.Error("No se pudo crear carpeta de logs", "error", err)
 		panic(err)
 	}
-	mw := io.MultiWriter(os.Stdout, logFile)
-	log.SetOutput(mw)
+
+	logFile, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
+	if err != nil {
+		Logger.Error("No se pudo abrir el archivo de log", "archivo", nombreArchivo, "error", err)
+		panic(err)
+	}
+	
+
+	logLevel := slog.LevelInfo
+	switch globals.ClientConfig.LogLevel {
+	case "DEBUG":
+		logLevel = slog.LevelDebug
+	case "INFO":
+		logLevel = slog.LevelInfo
+	case "WARN":
+		logLevel = slog.LevelWarn
+	case "ERROR":
+		logLevel = slog.LevelError
+	default:
+		logLevel = slog.LevelInfo
+	}
+
+	handler := slog.NewTextHandler(io.MultiWriter(os.Stdout, logFile), &slog.HandlerOptions{
+		Level:     logLevel,
+		AddSource: false,
+	})
+
+	Logger = slog.New(handler)
+	Logger.Info("Logger de memoria iniciado correctamente")
 }
+
 
 func InicializarEstructurasMemoria() {
 	globals.MemoriaFisica = make([]byte, globals.ClientConfig.MemorySize)
@@ -827,7 +935,7 @@ func IniciarServidor() {
 	err := connectionUtils.IniciarConfiguracion("config/configMemoria.json", globals.ClientConfig)
 
 	if err != nil {
-		log.Fatalf("No se pudo cargar la configuración: %s", err.Error())
+		Logger.Error(fmt.Sprintf("No se pudo cargar la configuracion: %s", err.Error()))
 	}
 
 	// Inicializar estructuras dependientes de la config
@@ -836,10 +944,11 @@ func IniciarServidor() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mensaje", connectionUtils.RecibirMensaje)
 	mux.HandleFunc("/obtener-marco", ObtenerMarcoFisico)
-	log.Printf("Memoria iniciado ")
+	Logger.Debug("Memoria iniciado ")
 	err = http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortMemory), mux)
 
 	if err != nil {
-		log.Fatalf("Error al conectarse con el servidor")
+		Logger.Error("Error al conectarse con el servidor")
 	}
 }
+
