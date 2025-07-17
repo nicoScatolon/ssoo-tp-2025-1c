@@ -648,7 +648,16 @@ func ProcesarResultadoCPU(resultado ResultadoCPU) {
 		Exit()
 	case "Interrupcion":
 		Logger.Debug("Se detectó motivo para PID %d: Interrupcion", resultado.Pid)
-		MoverABlocked(proceso)
+		//ColaIO.EncolarPID(resultado.Pid)
+		IO(resultado.Nombre,resultado.Cantidad)
+	case "Dump memory":
+		Logger.Debug("Se detecto motivo para PID%d: Dump memory",resultado.Pid)
+		ColaDumpMemory.EncolarPID(resultado.Pid)
+		DUMP_MEMORY()
+	case "Iniciar proceso":
+		Logger.Debug("Se detecto motivo para PID%d: Iniciar proceso",resultado.Pid)
+		//ColaInitProc.EncolarPID(resultado.Pid)
+		INIT_PROC(resultado.Nombre,resultado.Cantidad)
 	case "Replanificacion":
 		Logger.Debug("Se detectó motivo para PID %d: Replanificacion", resultado.Pid)
 		// Implementar más adelante
@@ -961,6 +970,7 @@ func RealizarDumpMemory(pid int) bool {
 	}
 
 	Logger.Debug(fmt.Sprintf("Respuesta del servidor: %s", resp.Status))
+	// Aca deberiamos poner una señal para el canal de Mediano plazo? Para que lo mueva a READY
 	return true
 }
 
@@ -1332,8 +1342,12 @@ func DUMP_MEMORY() {
 	RealizarDumpMemory(pid)
 	proceso := ColasEstados[ESTADO_EXECUTE].BuscarYRemover(pid)
 	ColasEstados[ESTADO_BLOCKED].Encolar(proceso)
+	select {
+	case ProcesoABlocked <- struct{}{}:
+	default:
+	}
 	if RealizarDumpMemory(pid) {
-
+		proceso:=
 	} else {
 		Logger.Error("Respuesta no exitosa para MEMORY_DUMP")
 	}
