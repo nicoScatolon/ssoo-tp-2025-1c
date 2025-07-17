@@ -66,9 +66,9 @@ type EntradaTabla struct {
 
 type TablaNivel map[int]*EntradaTabla
 
-type TablaPorProceso struct{
+type TablaPorProceso struct{ //una por PID
 	TablaRaiz TablaNivel
-	PaginasTotales int
+	PaginasTotales int	 //revisar si se guarda este dato!!!
 	//logs metricas
 }
 

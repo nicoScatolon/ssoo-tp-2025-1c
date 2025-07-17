@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"time"
 
 	"github.com/sisoputnfrba/tp-golang/memoria/globals"
 	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
@@ -63,7 +62,7 @@ func InicializarProcesoEnMemoria(info globals.InfoProceso) bool {
     marcosReservados := make([]int, 0, paginasNecesarias)
 
     for pagina := 0; pagina < paginasNecesarias; pagina++ {
-        marco, ok := ReservarMarcoLibre()
+        marco, ok := ReservarYDevolverMarcoLibre()
         if !ok {
             log.Printf("[PID %d] no se pudo reservar marco para pagina %d", pid, pagina)
             LiberarMarcos(marcosReservados)
@@ -112,7 +111,7 @@ func ObtenerMarco(n int) ([]byte, error) {
 	return globals.MemoriaFisica[inicio:fin], nil
 }
 
-func ReservarMarcoLibre() (int, bool) {
+func ReservarYDevolverMarcoLibre() (int, bool) {
 	globals.MutexMemoriaFisica.Lock()
     defer globals.MutexMemoriaFisica.Unlock()
 	for i := 0; i < globals.TotalFrames; i++ {
@@ -266,15 +265,15 @@ func ObtenerMarcoDesdeIndices(pid int, indices []int) (int, error) {
 }
 
 func ObtenerMarcosDeProceso(pid int) ([]int, error) {
-	globals.MutexTablasDeMemoria.RLock()
+	globals.MutexTablasDeMemoria.Lock()
 	proceso, ok := globals.TablasDeMemoria[pid]
-	globals.MutexTablasDeMemoria.RUnlock()
+	globals.MutexTablasDeMemoria.Unlock()
 
 	if !ok {
 		return nil, fmt.Errorf("proceso con PID %d no encontrado", pid)
 	}
 
-	marcos := recorrerTabla(proceso.TablaRaiz)
+	marcos := RecorrerTablaParaObtenerMarcos(proceso.TablaRaiz)
 
 	if len(marcos) == 0 {
 		return nil, fmt.Errorf("no se encontraron marcos para el proceso con PID %d", pid)
@@ -283,7 +282,8 @@ func ObtenerMarcosDeProceso(pid int) ([]int, error) {
 	return marcos, nil
 }
 
-func recorrerTabla(tabla globals.TablaNivel) []int {
+//devuelve todos los marcos de un proceso   recorrindo la tabla de paginas
+func RecorrerTablaParaObtenerMarcos(tabla globals.TablaNivel) []int {
 	marcos := []int{}
 
 	for _, entrada := range tabla {
@@ -291,8 +291,8 @@ func recorrerTabla(tabla globals.TablaNivel) []int {
 			marcos = append(marcos, entrada.Marco)
 		}
 		if entrada.Subtabla != nil {
-			subMarcos := recorrerTabla(*entrada.Subtabla)
-			marcos = append(marcos, subMarcos...)
+			pagina := RecorrerTablaParaObtenerMarcos(*entrada.Subtabla)
+			marcos = append(marcos, pagina...)
 		}
 	}
 
@@ -378,15 +378,14 @@ func LiberarMemoriaFisica(pid int) error {
 
 // --- Des-Suspensión del Proceso ---
 func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
-	var infoProceso globals.Proceso
+	var pid int
 
-	if err := json.NewDecoder(r.Body).Decode(&infoProceso); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(pid); err != nil {
 		log.Printf("error al decodificar JSON de des-suspensión: %s", err)
 		http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
 		return
 	}
 
-	pid := infoProceso.Pcb.Pid
 	
 	// Verificar si el proceso ya está en memoria
 	globals.MutexTablasDeMemoria.RLock()
@@ -399,7 +398,7 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Cargar el proceso desde SWAP
-	if err := CargarProcesoDesdeSwap(infoProceso); err != nil {
+	if err := CargarProcesoDesdeSwap(pid); err != nil {
 		log.Printf("error al cargar el proceso PID %d desde SWAP", pid)
 		http.Error(w, "error al cargar desde SWAP", http.StatusInternalServerError)
 		return
@@ -454,7 +453,6 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 
 
 //===========Memoria Sistema=========================
-
 
 //Leer archivo de pseudocodigo, se recibe un Handshake desde kernell
 func LeerInstruccionesProceso(w http.ResponseWriter, r *http.Request) {
@@ -554,6 +552,8 @@ func ObtenerEspacioLibre(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("Espacio libre consultado: %d bytes (%d marcos)", espacioLibre, marcosLibres)
 }
+
+
 //========== Memoria SWAP ============================
 
 //Guardar un proceso suspendido en SWAP
@@ -578,11 +578,7 @@ func GuardarProcesoEnSwap(pid int) error {
 		return fmt.Errorf("error al posicionarse al final del archivo SWAP: %s", err)
 	}
 
-	// Escribir metadata y páginas
-	if err := EscribirMetaDataEnSwap(file, infoProceso); err != nil {
-		return fmt.Errorf("error al escribir metadata en SWAP: %s", err)
-	}
-	if err := EscribirPaginasSecuencialmente(file, infoProceso); err != nil {
+	if err := EscribirMarcosSecuencialmente(file, pid); err != nil {
 		return fmt.Errorf("error al escribir páginas en SWAP: %s", err)
 	}
 
@@ -608,41 +604,20 @@ func ProcesoYaExisteEnSwap(pid int) bool {
 }
 
 
-func EscribirMetaDataEnSwap(file *os.File, p globals.Proceso) error {
-	procSWAP := ConvertirProcesoASWAP(p)
-	pathBytes := []byte(p.Path)
-
-	if err := binary.Write(file, binary.LittleEndian, procSWAP); err != nil {
-		return err
+func EscribirMarcosSecuencialmente(file *os.File, pid int) error {
+	marcos, err := ObtenerMarcosDeProceso(pid)
+	if err != nil {
+		return fmt.Errorf("error al obtener marcos del proceso PID %d: %s", pid, err)
 	}
 
-	if _, err := file.Write(pathBytes); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-
-func EscribirPaginasSecuencialmente(file *os.File, p globals.Proceso) error {
-	for pagina := 0; pagina < p.PaginasTotales; pagina++ {
-		if pagina >= len(p.IndicesPorPagina) {
-			return fmt.Errorf("no hay indices para la página %d", pagina)
-		}
-		indices := p.IndicesPorPagina[pagina]
-
-		marco, err := ObtenerMarcoDesdeIndices(p.Pcb.Pid, indices)
-		if err != nil {
-			return fmt.Errorf("error al obtener marco de la página %d: %w", pagina, err)
-		}
-
+	for i, marco := range marcos {
 		contenidoMarco, err := ObtenerMarco(marco)
 		if err != nil {
-			return fmt.Errorf("error al obtener contenido del marco %d: %w", marco, err)
+			return fmt.Errorf("error al obtener contenido del marco %d (índice %d): %w", marco, i, err)
 		}
 
 		if _, err := file.Write(contenidoMarco); err != nil {
-			return fmt.Errorf("error al escribir página %d en SWAP: %w", pagina, err)
+			return fmt.Errorf("error al escribir marco %d (índice %d) en SWAP: %w", marco, i, err)
 		}
 	}
 	return nil
@@ -659,6 +634,19 @@ func GuardarEnMapaDeSwap(pid int, base int, limite int) {
 	}
 }
 
+// Devuelve struct con base y limite de un proceso en SWAP
+func CargarMapaDeSwap(pid int) (globals.InfoProcesoSWAP, error) {
+	globals.MutexArchivoSwap.Lock()
+	defer globals.MutexArchivoSwap.Unlock()
+
+	mapaSwap := globals.ProcesosEnSwap[pid]
+	if mapaSwap == nil {
+		return globals.InfoProcesoSWAP{}, fmt.Errorf("proceso PID %d no encontrado en SWAP", pid)
+	}
+	
+	return *mapaSwap, nil
+}
+
 //Cargar desde SWAP un proceso suspendido
 func CargarProcesoDesdeSwap(pid int) error {
 	path := globals.ClientConfig.SwapfilePath
@@ -669,23 +657,22 @@ func CargarProcesoDesdeSwap(pid int) error {
 	}
 	defer file.Close()
 
-	globals.MutexArchivoSwap.Lock()
-	proc, ok := globals.ProcesosEnSwap[pid]
-	globals.MutexArchivoSwap.Unlock()
-	if !ok {
-		return fmt.Errorf("proceso PID %d no está en SWAP", pid)
+
+	mapaSwap,err := CargarMapaDeSwap(pid)
+	if err != nil {
+		return fmt.Errorf("error al cargar mapa de SWAP para PID %d: %s", pid, err)
 	}
 
-	if _, err := file.Seek(int64(proc.Base), io.SeekStart); err != nil {
+	if _, err := file.Seek(int64(mapaSwap.Base), io.SeekStart); err != nil {
 		return fmt.Errorf("error al posicionarse en SWAP: %s", err)
 	}
 
-	procSWAP, pathStr, err := LeerProcesoSWAPDesdeArchivo(file)
+	datosProceso, err := LeerProcesoDesdeSWAP(file)
 	if err != nil {
 		return err
 	}
 
-	if err := ReconstruirProcesoDesdeSWAP(file, pid, infoProceso, procSWAP, pathStr); err != nil {
+	if err := ReconstruirProcesoDesdeSWAP(file, pid, datosProceso); err != nil {
 		return err
 	}
 
@@ -695,28 +682,48 @@ func CargarProcesoDesdeSwap(pid int) error {
 	return nil
 }
 
-
-func LeerProcesoSWAPDesdeArchivo(file *os.File) (globals.ProcesoSWAP, string, error) {
+func LeerProcesoDesdeSWAP(file *os.File) (string, error) {
 	var procSWAP globals.ProcesoSWAP
 	if err := binary.Read(file, binary.LittleEndian, &procSWAP); err != nil {
-		return procSWAP, "", fmt.Errorf("error al leer metadata del proceso: %s", err)
+		return "", fmt.Errorf("error al leer metadata del proceso: %s", err)
 	}
 
 	pathBytes := make([]byte, procSWAP.PathLen)
 	if _, err := io.ReadFull(file, pathBytes); err != nil {
-		return procSWAP, "", fmt.Errorf("error al leer path del proceso: %s", err)
+		return "", fmt.Errorf("error al leer path del proceso: %s", err)
 	}
 
-	return procSWAP, string(pathBytes), nil
+	return string(pathBytes), nil
 }
 
-func LeerYColocarPaginasEnMemoria(file *os.File, proceso *globals.Proceso, tablaRaiz globals.TablaNivel) ([]int, error) {
+func ReconstruirProcesoDesdeSWAP(file *os.File, pid int, path string) error {
+	tablaRaiz := make(globals.TablaNivel)
+
+	marcosAsignados, err := LeerYColocarPaginasEnMemoria(file, pid)
+	if err != nil {
+		return err
+	}
+	log.Printf("Proceso PID %d cargado con %d páginas en memoria", pid, len(marcosAsignados))
+
+	globals.MutexTablasDeMemoria.Lock()
+	globals.TablasDeMemoria[pid] = &globals.TablaPorProceso{
+		TablaRaiz:      tablaRaiz,
+		PaginasTotales: proceso.PaginasTotales,
+	}
+	globals.MutexTablasDeMemoria.Unlock()
+
+	return nil
+}
+
+
+func LeerYColocarPaginasEnMemoria(file *os.File, marcos []int) ([]int, error) {
 	pageSize := globals.ClientConfig.PageSize
-	paginas := proceso.PaginasTotales
+	paginas := len(marcos)
 	marcosAsignados := make([]int, 0, paginas)
 
+
 	for i := 0; i < paginas; i++ {
-		marco, ok := ReservarMarcoLibre()
+		marco, ok := ReservarYDevolverMarcoLibre()
 		if !ok {
 			LiberarMarcos(marcosAsignados)
 			return nil, fmt.Errorf("no hay marcos para página %d", i)
@@ -751,28 +758,6 @@ func LeerYColocarPaginasEnMemoria(file *os.File, proceso *globals.Proceso, tabla
 	return marcosAsignados, nil
 }
 
-func ReconstruirProcesoDesdeSWAP(file *os.File, pid int, infoProceso globals.Proceso, procSWAP globals.ProcesoSWAP, path string) error {
-	proceso := ConvertirProcesoDesdeSWAP(procSWAP, path)
-	proceso.IndicesPorPagina = infoProceso.IndicesPorPagina
-	tablaRaiz := make(globals.TablaNivel)
-
-	marcosAsignados, err := LeerYColocarPaginasEnMemoria(file, &proceso, tablaRaiz)
-	if err != nil {
-		return err
-	}
-	log.Printf("Proceso PID %d cargado con %d páginas en memoria", pid, len(marcosAsignados))
-
-	globals.MutexTablasDeMemoria.Lock()
-	globals.TablasDeMemoria[pid] = &globals.TablaPorProceso{
-		TablaRaiz:      tablaRaiz,
-		PaginasTotales: proceso.PaginasTotales,
-	}
-	globals.MutexTablasDeMemoria.Unlock()
-
-	return nil
-}
-
-
 
 func LiberarMemoriaSwap(pid int) error {
 	globals.MutexArchivoSwap.Lock()
@@ -790,54 +775,6 @@ func LiberarMemoriaSwap(pid int) error {
 	return nil
 }
 
-
-func ConvertirProcesoASWAP(infoProceso globals.Proceso) globals.ProcesoSWAP{
-	// Convertir PCB a binario
-	var pcbSwap globals.PCBSWAP
-	pcbSwap.Pid = int32(infoProceso.Pcb.Pid)
-	pcbSwap.Pc = int32(infoProceso.Pcb.Pc)
-	for i := 0; i < globals.TOTAL_ESTADOS; i++ {
-		pcbSwap.Mtiempo[i] = int32(infoProceso.Pcb.Mtiempo[i])
-		pcbSwap.Mestado[i] = int32(infoProceso.Pcb.Mestado[i])
-	}
-	pcbSwap.TiempoEstado = infoProceso.Pcb.TiempoEstado
-	pcbSwap.TiempoEntradaEstado = infoProceso.Pcb.TiempoEntradaEstado.UnixNano()
-
-
-	pathBytes := []byte(infoProceso.Path)
-	procesoSWAP := globals.ProcesoSWAP{
-		Pcb:        pcbSwap,
-		Tamanio:    int32(infoProceso.Tamanio),
-		PathLen:    int32(len(pathBytes)),
-		PaginasTot: int32(infoProceso.PaginasTotales),
-	}
-
-	return procesoSWAP
-}
-
-func ConvertirProcesoDesdeSWAP(procSWAP globals.ProcesoSWAP, path string) globals.Proceso {
-	// Convertimos el PCB SWAP a PCB normal
-	var pcb globals.PCB
-	pcb.Pid = int(procSWAP.Pcb.Pid)
-	pcb.Pc = int(procSWAP.Pcb.Pc)
-
-	for i := 0; i < globals.TOTAL_ESTADOS; i++ {
-		pcb.Mtiempo[i] = int(procSWAP.Pcb.Mtiempo[i])
-		pcb.Mestado[i] = int(procSWAP.Pcb.Mestado[i])
-	}
-
-	pcb.TiempoEstado = procSWAP.Pcb.TiempoEstado
-	pcb.TiempoEntradaEstado = time.Unix(0, procSWAP.Pcb.TiempoEntradaEstado)
-
-	return globals.Proceso{
-		Pcb:             pcb,
-		Tamanio:         int(procSWAP.Tamanio),
-		Path:            path,
-		TablaDePaginas:  nil,               // hay que reconstruir aparte
-		PaginasTotales:  int(procSWAP.PaginasTot),
-		IndicesPorPagina: nil,              // hay que reconstruir aparte, si se encuentra
-	}
-}
 //========== Memory DUMP ============================
 //========== Otros ===================================
 
