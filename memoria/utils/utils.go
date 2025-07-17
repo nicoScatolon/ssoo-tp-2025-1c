@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"encoding/binary"
 	"net/http"
 	"os"
 	"strconv"
@@ -38,69 +37,71 @@ func InicializarProceso(w http.ResponseWriter, r *http.Request) {
 
 // InicializarProcesoEnMemoria realiza toda la logica de reserva de marcos, subtablas, etc.
 func InicializarProcesoEnMemoria(info globals.InfoProceso) bool {
-    // Validacion: asegurar estructuras inicializadas
-    if globals.MemoriaFisica == nil || globals.TotalFrames == 0 || len(globals.BitmapMarcos) == 0 {
-        log.Printf("[PID %d] estructuras de memoria no inicializadas", info.Pcb.Pid)
-        return false
-    }
-    pid := info.Pcb.Pid
-    tamanio := info.Tamanio
+	// Validacion: asegurar estructuras inicializadas
+	if globals.MemoriaFisica == nil || globals.TotalFrames == 0 || len(globals.BitmapMarcos) == 0 {
+		log.Printf("[PID %d] estructuras de memoria no inicializadas", info.Pcb.Pid)
+		return false
+	}
+	pid := info.Pcb.Pid
+	tamanio := info.Tamanio
 
-    paginasNecesarias, err := CalcularMarcosNecesarios(tamanio, globals.ClientConfig.PageSize)
-    if err != nil {
-        log.Printf("error al calcular paginas: %s", err)
-        return false
-    }
-    marcosLibres := ContarMarcosLibres()
+	paginasNecesarias, err := CalcularMarcosNecesarios(tamanio, globals.ClientConfig.PageSize)
+	if err != nil {
+		log.Printf("error al calcular paginas: %s", err)
+		return false
+	}
+	marcosLibres := ContarMarcosLibres()
 
-    if marcosLibres < paginasNecesarias {
-        log.Printf("[PID %d] no hay marcos suficientes: necesita %d, hay %d", pid, paginasNecesarias, marcosLibres)
-        return false
-    }
+	if marcosLibres < paginasNecesarias {
+		log.Printf("[PID %d] no hay marcos suficientes: necesita %d, hay %d", pid, paginasNecesarias, marcosLibres)
+		return false
+	}
 
-    tablaRaiz := make(globals.TablaNivel)
-    marcosReservados := make([]int, 0, paginasNecesarias)
+	tablaRaiz := make(globals.TablaNivel)
+	marcosReservados := make([]int, 0, paginasNecesarias)
 
-    for pagina := 0; pagina < paginasNecesarias; pagina++ {
-        marco, ok := ReservarYDevolverMarcoLibre()
-        if !ok {
-            log.Printf("[PID %d] no se pudo reservar marco para pagina %d", pid, pagina)
-            LiberarMarcos(marcosReservados)
-            return false
-        }
+	for pagina := 0; pagina < paginasNecesarias; pagina++ {
+		marco, ok := ReservarYDevolverMarcoLibre()
+		if !ok {
+			log.Printf("[PID %d] no se pudo reservar marco para pagina %d", pid, pagina)
+			LiberarMarcos(marcosReservados)
+			return false
+		}
 
-        if pagina >= len(info.IndicesPorPagina) {
-            log.Printf("[PID %d] no hay indices suficientes para pagina %d", pid, pagina)
-            LiberarMarcos(marcosReservados)
-            return false
-        }
-        indices := info.IndicesPorPagina[pagina]
+		if pagina >= len(info.IndicesPorPagina) {
+			log.Printf("[PID %d] no hay indices suficientes para pagina %d", pid, pagina)
+			LiberarMarcos(marcosReservados)
+			return false
+		}
+		indices := info.IndicesPorPagina[pagina]
 
-        err = AsignarPagina(tablaRaiz, indices, marco)
-        if err != nil {
-            log.Printf("[PID %d] Error al asignar pagina %d: %s", pid, pagina, err)
-            LiberarMarcos(marcosReservados)
-            return false
-        }
-        marcosReservados = append(marcosReservados, marco)
-        log.Printf("[PID %d] asignada pagina %d al marco %d", pid, pagina, marco)
-    }
+		err = AsignarPagina(tablaRaiz, indices, marco)
+		if err != nil {
+			log.Printf("[PID %d] Error al asignar pagina %d: %s", pid, pagina, err)
+			LiberarMarcos(marcosReservados)
+			return false
+		}
+		marcosReservados = append(marcosReservados, marco)
+		log.Printf("[PID %d] asignada pagina %d al marco %d", pid, pagina, marco)
+	}
 
 	globals.MutexTablasDeMemoria.Lock()
-    globals.TablasDeMemoria[pid] = &globals.TablaPorProceso{
-        TablaRaiz:      tablaRaiz,
-        PaginasTotales: paginasNecesarias,
-    }
+	globals.TablasDeMemoria[pid] = &globals.TablaPorProceso{
+		TablaRaiz:      tablaRaiz,
+		PaginasTotales: paginasNecesarias,
+	}
 	globals.MutexTablasDeMemoria.Unlock()
 
-    return true
+	return true
 }
-
 
 // Dividir la memoria en marcos
 
 // devuelve una porcion de memoria correspondiente al marco dado
 func ObtenerMarco(n int) ([]byte, error) {
+	globals.MutexMemoriaFisica.Lock()
+	defer globals.MutexMemoriaFisica.Unlock()
+
 	if n < 0 || n >= globals.TotalFrames {
 		return nil, fmt.Errorf("marco fuera de rango: %d", n)
 	}
@@ -111,21 +112,41 @@ func ObtenerMarco(n int) ([]byte, error) {
 	return globals.MemoriaFisica[inicio:fin], nil
 }
 
-func ReservarYDevolverMarcoLibre() (int, bool) {
+func EscribirMarcoCompleto (marco int, contenido []byte) error{
 	globals.MutexMemoriaFisica.Lock()
-    defer globals.MutexMemoriaFisica.Unlock()
+	defer globals.MutexMemoriaFisica.Unlock()
+
+	if len(contenido) != globals.ClientConfig.PageSize{
+		err := fmt.Errorf("contenido distinto de tamanio de pagina")
+		return err
+	}
+	if marco < 0 || marco >= globals.TotalFrames {
+		return fmt.Errorf("marco fuera de rango: %d", marco)
+	}
+
+	inicio := marco * globals.ClientConfig.PageSize
+	fin := inicio + globals.ClientConfig.PageSize
+	
+	copy(globals.MemoriaFisica[inicio:fin], contenido)
+	return nil
+}
+
+func ReservarYDevolverMarcoLibre() (int, error) {
+	globals.MutexMemoriaFisica.Lock()
+	defer globals.MutexMemoriaFisica.Unlock()
 	for i := 0; i < globals.TotalFrames; i++ {
 		if !globals.BitmapMarcos[i] {
 			globals.BitmapMarcos[i] = true
-			return i, true
+			return i, nil
 		}
 	}
-	return -1, false
+	err := fmt.Errorf("no hay marcos libres")
+	return -1, err
 }
 
 func LiberarMarco(n int) error {
 	globals.MutexMemoriaFisica.Lock()
-    defer globals.MutexMemoriaFisica.Unlock()
+	defer globals.MutexMemoriaFisica.Unlock()
 	if n < 0 || n >= globals.TotalFrames {
 		return fmt.Errorf("marco fuera de rango: %d", n)
 	}
@@ -136,20 +157,20 @@ func LiberarMarco(n int) error {
 	return nil
 }
 
-func LiberarMarcos(marcos []int) bool{
-    for _, m := range marcos {
-        err := LiberarMarco(m)
-        if err != nil {
-            log.Printf("error al liberar marco %d: %s", m, err)
-        }
-    }
+func LiberarMarcos(marcos []int) bool {
+	for _, m := range marcos {
+		err := LiberarMarco(m)
+		if err != nil {
+			log.Printf("error al liberar marco %d: %s", m, err)
+		}
+	}
 	return true
 }
 
 func ContarMarcosLibres() int {
 	libres := 0
 	globals.MutexMemoriaFisica.Lock()
-    defer globals.MutexMemoriaFisica.Unlock()
+	defer globals.MutexMemoriaFisica.Unlock()
 	for i := 0; i < len(globals.BitmapMarcos); i++ {
 		if !globals.BitmapMarcos[i] {
 			libres++
@@ -162,16 +183,16 @@ func ContarMarcosLibres() int {
 // y asigna el marco fisico al ultimo nivel.
 //
 // tabla: tabla raiz del proceso
-// indices: slice de indices jerarquicos (uno por nivel)
+// indices: slice de indices jerarquicos (uno por nivel) (ENTRADAS DE TABLAS)
 // marco: numero de marco a asignar
 //
 // Retorna error si ocurre algun problema en la asignacion.
 func AsignarPagina(tabla globals.TablaNivel, indices []int, marco int) error {
-	niveles := len(indices)
+	niveles := globals.ClientConfig.NumberOfLevels
 
 	// Recorremos todos los niveles excepto el ultimo
 	for i := 0; i < niveles-1; i++ {
-		indice := indices[i]
+		indice := indices[i] //entrada del nivel i
 
 		// Si no existe la entrada en este nivel, la creamos
 		if _, ok := tabla[indice]; !ok {
@@ -234,8 +255,8 @@ func ObtenerMarcoFisico(w http.ResponseWriter, r *http.Request) {
 // y devuelve el marco fisico correspondiente a esos indices.
 func ObtenerMarcoDesdeIndices(pid int, indices []int) (int, error) {
 	globals.MutexTablasDeMemoria.RLock()
-    proceso, ok := globals.TablasDeMemoria[pid]
-    globals.MutexTablasDeMemoria.RUnlock()
+	proceso, ok := globals.TablasDeMemoria[pid]
+	globals.MutexTablasDeMemoria.RUnlock()
 	if !ok {
 		return -1, fmt.Errorf("no se encontró el proceso con PID %d", pid)
 	}
@@ -282,7 +303,7 @@ func ObtenerMarcosDeProceso(pid int) ([]int, error) {
 	return marcos, nil
 }
 
-//devuelve todos los marcos de un proceso   recorrindo la tabla de paginas
+// devuelve todos los marcos de un proceso   recorrindo la tabla de paginas
 func RecorrerTablaParaObtenerMarcos(tabla globals.TablaNivel) []int {
 	marcos := []int{}
 
@@ -315,43 +336,41 @@ func CalcularMarcosNecesarios(tamanio int, pageSize int) (int, error) {
 
 // --- Suspensión del Proceso ---
 func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
-    var pid int
+	var pid int
 
-    if err := json.NewDecoder(r.Body).Decode(&pid); err != nil {
-        log.Printf("error al decodificar JSON de suspensión: %s", err)
-        http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
-        return
-    }
+	if err := json.NewDecoder(r.Body).Decode(&pid); err != nil {
+		log.Printf("error al decodificar JSON de suspensión: %s", err)
+		http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
+		return
+	}
 
-    // Verificar si el proceso existe en la memoria
+	// Verificar si el proceso existe en la memoria
 	globals.MutexTablasDeMemoria.RLock()
 	_, ok := globals.TablasDeMemoria[pid]
 	globals.MutexTablasDeMemoria.RUnlock()
-    if !ok {
-        log.Printf("proceso PID %d no encontrado para suspensión", pid)
-        http.Error(w, "proceso no encontrado", http.StatusNotFound)
-        return
-    }
-
-    // Guardar el proceso en SWAP primero para no perder datos
-    err := GuardarProcesoEnSwap(pid)
-	if err != nil {
-    	log.Printf("error al guardar el proceso PID %d en SWAP: %s", pid, err)
-    	http.Error(w, "error al guardar en SWAP", http.StatusInternalServerError)
-    	return
+	if !ok {
+		log.Printf("proceso PID %d no encontrado para suspensión", pid)
+		http.Error(w, "proceso no encontrado", http.StatusNotFound)
+		return
 	}
 
+	// Guardar el proceso en SWAP primero para no perder datos
+	err := GuardarProcesoEnSwap(pid)
+	if err != nil {
+		log.Printf("error al guardar el proceso PID %d en SWAP: %s", pid, err)
+		http.Error(w, "error al guardar en SWAP", http.StatusInternalServerError)
+		return
+	}
 
-    // Luego liberar la memoria
+	// Luego liberar la memoria
 	if err := LiberarMemoriaFisica(pid); err != nil {
 		log.Printf("error al liberar memoria del proceso PID %d: %s", pid, err)
 		http.Error(w, "error al liberar memoria", http.StatusInternalServerError)
 		return
 	}
 
-
-    log.Printf("Proceso PID %d suspendido correctamente", pid)
-    w.WriteHeader(http.StatusOK)
+	log.Printf("Proceso PID %d suspendido correctamente", pid)
+	w.WriteHeader(http.StatusOK)
 }
 
 func LiberarMemoriaFisica(pid int) error {
@@ -372,7 +391,7 @@ func LiberarMemoriaFisica(pid int) error {
 	}
 
 	log.Printf("memoria liberada para el proceso PID %d", pid)
-	
+
 	return nil
 }
 
@@ -386,7 +405,6 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	
 	// Verificar si el proceso ya está en memoria
 	globals.MutexTablasDeMemoria.RLock()
 	_, ok := globals.TablasDeMemoria[pid]
@@ -407,7 +425,6 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	log.Printf("Proceso PID %d des-suspendido correctamente", pid)
 	w.WriteHeader(http.StatusOK)
 }
-
 
 // --- Finalización del Proceso ---
 func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
@@ -431,9 +448,9 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 
 	// Liberar la memoria del proceso
 	if err := LiberarMemoriaFisica(pid); err != nil {
-    	log.Printf("error al liberar memoria del proceso PID %d: %s", pid, err)
-    	http.Error(w, "error al liberar memoria", http.StatusInternalServerError)
-    	return
+		log.Printf("error al liberar memoria del proceso PID %d: %s", pid, err)
+		http.Error(w, "error al liberar memoria", http.StatusInternalServerError)
+		return
 	}
 
 	if err := LiberarMemoriaSwap(pid); err != nil {
@@ -451,10 +468,9 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-
 //===========Memoria Sistema=========================
 
-//Leer archivo de pseudocodigo, se recibe un Handshake desde kernell
+// Leer archivo de pseudocodigo, se recibe un Handshake desde kernell
 func LeerInstruccionesProceso(w http.ResponseWriter, r *http.Request) {
 	var infoProceso globals.InfoInstruccionesProceso
 
@@ -515,7 +531,7 @@ func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request) {
 	globals.MutexInstruccionesPorProceso.RLock()
 	instrucciones, ok := globals.InstruccionesPorProceso[peticion.Pid]
 	globals.MutexInstruccionesPorProceso.RUnlock()
-	
+
 	if !ok {
 		// Si el PID no existe en la matriz, responde con error(404)
 		http.Error(w, "PID no encontrado", http.StatusNotFound)
@@ -538,7 +554,7 @@ func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request) {
 	log.Printf("PID %d solicitó instrucción %d: %s", peticion.Pid, peticion.NroInstruccion, instruccion)
 }
 
-//memoria del usuario
+// memoria del usuario
 func ObtenerEspacioLibre(w http.ResponseWriter, r *http.Request) {
 	//calculamos los marcos libres
 	marcosLibres := ContarMarcosLibres()
@@ -553,10 +569,9 @@ func ObtenerEspacioLibre(w http.ResponseWriter, r *http.Request) {
 	log.Printf("Espacio libre consultado: %d bytes (%d marcos)", espacioLibre, marcosLibres)
 }
 
-
 //========== Memoria SWAP ============================
 
-//Guardar un proceso suspendido en SWAP
+// Guardar un proceso suspendido en SWAP
 func GuardarProcesoEnSwap(pid int) error {
 	path := globals.ClientConfig.SwapfilePath
 
@@ -595,14 +610,12 @@ func GuardarProcesoEnSwap(pid int) error {
 	return nil
 }
 
-
 func ProcesoYaExisteEnSwap(pid int) bool {
-	globals.MutexArchivoSwap.Lock() 
+	globals.MutexArchivoSwap.Lock()
 	defer globals.MutexArchivoSwap.Unlock()
 	_, existe := globals.ProcesosEnSwap[pid]
 	return existe
 }
-
 
 func EscribirMarcosSecuencialmente(file *os.File, pid int) error {
 	marcos, err := ObtenerMarcosDeProceso(pid)
@@ -643,12 +656,15 @@ func CargarMapaDeSwap(pid int) (globals.InfoProcesoSWAP, error) {
 	if mapaSwap == nil {
 		return globals.InfoProcesoSWAP{}, fmt.Errorf("proceso PID %d no encontrado en SWAP", pid)
 	}
-	
+
 	return *mapaSwap, nil
 }
 
-//Cargar desde SWAP un proceso suspendido
+// Cargar desde SWAP un proceso suspendido
 func CargarProcesoDesdeSwap(pid int) error {
+	globals.MutexArchivoSwap.Lock()
+	defer globals.MutexArchivoSwap.Unlock()
+
 	path := globals.ClientConfig.SwapfilePath
 
 	file, err := os.OpenFile(path, os.O_RDWR, 0666)
@@ -657,8 +673,7 @@ func CargarProcesoDesdeSwap(pid int) error {
 	}
 	defer file.Close()
 
-
-	mapaSwap,err := CargarMapaDeSwap(pid)
+	mapaSwap, err := CargarMapaDeSwap(pid)
 	if err != nil {
 		return fmt.Errorf("error al cargar mapa de SWAP para PID %d: %s", pid, err)
 	}
@@ -667,97 +682,98 @@ func CargarProcesoDesdeSwap(pid int) error {
 		return fmt.Errorf("error al posicionarse en SWAP: %s", err)
 	}
 
-	datosProceso, err := LeerProcesoDesdeSWAP(file)
+	datosProceso, err := LeerProcesoDesdeSWAP(file, mapaSwap.Limite-mapaSwap.Base)
 	if err != nil {
 		return err
 	}
 
-	if err := ReconstruirProcesoDesdeSWAP(file, pid, datosProceso); err != nil {
+	if err := RecorrerYEscribirMarcos(pid, datosProceso); err != nil {
 		return err
 	}
 
+	CompactarSwap(file, int64(mapaSwap.Base), int64(mapaSwap.Limite))
 	LiberarMemoriaSwap(pid)
 
 	log.Printf("Proceso PID %d cargado desde SWAP (fue eliminado del archivo)", pid)
 	return nil
 }
 
-func LeerProcesoDesdeSWAP(file *os.File) (string, error) {
-	var procSWAP globals.ProcesoSWAP
-	if err := binary.Read(file, binary.LittleEndian, &procSWAP); err != nil {
-		return "", fmt.Errorf("error al leer metadata del proceso: %s", err)
-	}
+func LeerProcesoDesdeSWAP(file *os.File, size int) ([]byte, error) {
 
-	pathBytes := make([]byte, procSWAP.PathLen)
+	pathBytes := make([]byte, size)
 	if _, err := io.ReadFull(file, pathBytes); err != nil {
-		return "", fmt.Errorf("error al leer path del proceso: %s", err)
+		return nil, fmt.Errorf("error al leer path del proceso: %s", err)
 	}
 
-	return string(pathBytes), nil
+	return pathBytes, nil
 }
 
-func ReconstruirProcesoDesdeSWAP(file *os.File, pid int, path string) error {
-	tablaRaiz := make(globals.TablaNivel)
-
-	marcosAsignados, err := LeerYColocarPaginasEnMemoria(file, pid)
-	if err != nil {
-		return err
-	}
-	log.Printf("Proceso PID %d cargado con %d páginas en memoria", pid, len(marcosAsignados))
-
+func RecorrerYEscribirMarcos(pid int, contenido []byte) error{
 	globals.MutexTablasDeMemoria.Lock()
-	globals.TablasDeMemoria[pid] = &globals.TablaPorProceso{
-		TablaRaiz:      tablaRaiz,
-		PaginasTotales: proceso.PaginasTotales,
+	defer globals.MutexTablasDeMemoria.Unlock()
+
+	tamPagina := globals.ClientConfig.PageSize
+	tabla := globals.TablasDeMemoria[pid].TablaRaiz
+
+	for _, entrada := range tabla {
+		if entrada.Presente {
+			marco, err := ReservarYDevolverMarcoLibre()
+			if err != nil {
+				return err
+			}
+			entrada.Marco = marco
+
+			EscribirMarcoCompleto(marco, contenido[:tamPagina])
+			contenido = contenido[tamPagina:]
+
+		}
+		if entrada.Subtabla != nil {
+			RecorrerTablaParaObtenerMarcos(*entrada.Subtabla)
+		}
 	}
-	globals.MutexTablasDeMemoria.Unlock()
 
 	return nil
 }
 
+func CompactarSwap(file *os.File, base int64, limite int64) error {
+	globals.MutexArchivoSwap.Lock()
+	defer globals.MutexArchivoSwap.Unlock()
 
-func LeerYColocarPaginasEnMemoria(file *os.File, marcos []int) ([]int, error) {
-	pageSize := globals.ClientConfig.PageSize
-	paginas := len(marcos)
-	marcosAsignados := make([]int, 0, paginas)
+    //Obtener tamaño total del archivo
+    info, err := file.Stat()
+    if err != nil {
+        return fmt.Errorf("stat de archivo: %w", err)
+    }
+    tamTotal := info.Size()
 
+    //Leer lo que queda después de la región a eliminar
+    finalRegion := base + limite
+    if finalRegion > tamTotal {
+        return fmt.Errorf("base+limite fuera de rango: %d > %d", finalRegion, tamTotal)
+    }
+    if _, err := file.Seek(finalRegion, io.SeekStart); err != nil {
+        return fmt.Errorf("seek al final de la región: %w", err)
+    }
+    restos := make([]byte, tamTotal-finalRegion)
+    if _, err := io.ReadFull(file, restos); err != nil {
+        return fmt.Errorf("lectura de datos posteriores: %w", err)
+    }
 
-	for i := 0; i < paginas; i++ {
-		marco, ok := ReservarYDevolverMarcoLibre()
-		if !ok {
-			LiberarMarcos(marcosAsignados)
-			return nil, fmt.Errorf("no hay marcos para página %d", i)
-		}
+    //Volver a 'base' y sobreescribir con esos bytes
+    if _, err := file.Seek(base, io.SeekStart); err != nil {
+        return fmt.Errorf("seek a base: %w", err)
+    }
+    if _, err := file.Write(restos); err != nil {
+        return fmt.Errorf("escritura de datos compactados: %w", err)
+    }
 
-		buffer := make([]byte, pageSize)
-		if _, err := io.ReadFull(file, buffer); err != nil {
-			LiberarMarcos(marcosAsignados)
-			return nil, fmt.Errorf("error leyendo página %d: %s", i, err)
-		}
+    //Truncar para achicar el archivo en 'limite' bytes
+    if err := file.Truncate(tamTotal - limite); err != nil {
+        return fmt.Errorf("truncate final: %w", err)
+    }
 
-		dest, err := ObtenerMarco(marco)
-		if err != nil {
-			LiberarMarcos(marcosAsignados)
-			return nil, fmt.Errorf("error obteniendo marco %d: %s", marco, err)
-		}
-		copy(dest, buffer)
-
-		if i >= len(proceso.IndicesPorPagina) {
-			LiberarMarcos(marcosAsignados)
-			return nil, fmt.Errorf("faltan índices para página %d", i)
-		}
-
-		if err := AsignarPagina(tablaRaiz, proceso.IndicesPorPagina[i], marco); err != nil {
-			LiberarMarcos(marcosAsignados)
-			return nil, fmt.Errorf("error al asignar página %d: %s", i, err)
-		}
-
-		marcosAsignados = append(marcosAsignados, marco)
-	}
-
-	return marcosAsignados, nil
+    return nil
 }
-
 
 func LiberarMemoriaSwap(pid int) error {
 	globals.MutexArchivoSwap.Lock()
@@ -770,7 +786,7 @@ func LiberarMemoriaSwap(pid int) error {
 
 	log.Printf("liberando región SWAP: PID %d, base %d, límite %d", proc.Pid, proc.Base, proc.Limite)
 	delete(globals.ProcesosEnSwap, pid)
-	
+
 	log.Printf("memoria SWAP liberada para el proceso PID %d", pid)
 	return nil
 }

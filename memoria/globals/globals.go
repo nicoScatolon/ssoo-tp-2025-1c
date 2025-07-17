@@ -127,7 +127,7 @@ var BitmapMarcos []bool // false = libre
 
 
 // Mutexes para evitar race conditions
-var MutexMemoriaFisica sync.RWMutex
+var MutexMemoriaFisica sync.Mutex
 var MutexTablasDeMemoria sync.RWMutex
 var MutexInstruccionesPorProceso sync.RWMutex
 var MutexMetricasPorProceso sync.RWMutex
@@ -139,3 +139,4 @@ var MetricasPorProceso = make(map[int]Metricas)
 
 // Procesos en SWAP
 var ProcesosEnSwap = make(map[int]*InfoProcesoSWAP) // PID -> Proceso
+
