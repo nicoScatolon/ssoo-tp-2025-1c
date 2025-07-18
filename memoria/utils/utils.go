@@ -39,12 +39,16 @@ func InicializarProceso(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "NO_OK", http.StatusConflict) // 409 indica "conflicto de recursos"
 		return
 	}
-	
+
+	InicializarMetricas(info.Pcb.Pid)
+
 	err = LeerInstruccionesProceso(info) //leer instrucciones del proceso y guardarlas en la matriz de instrucciones
 	if err != nil {
 		http.Error(w, "error al leer instrucciones", http.StatusInternalServerError)	
 		return
 	}
+
+	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
 
 	Logger.Info(fmt.Sprintf("## PID: %d - Proceso Creado - Tamanio: %d", info.Pcb.Pid, info.Tamanio))
 	w.WriteHeader(http.StatusOK)
@@ -86,9 +90,17 @@ func InicializarMetricas(pid int) {
 	defer globals.MutexMetricasPorProceso.Unlock()
 
 	if _, exists := globals.MetricasPorProceso[pid]; !exists {
-		globals.MetricasPorProceso[pid] = &globals.Metricas{}
+		globals.MetricasPorProceso[pid] = &globals.Metricas{
+			AccesosTP:      0,
+			Instrucciones:  0,
+			BajadasSwap:    0,
+			SubidasMemoria: 0,
+			Lecturas:       0,
+			Escrituras:     0,
+		}
 	}
 }
+
 // Dividir la memoria en marcos
 // devuelve una porcion de memoria correspondiente al marco dado
 func ObtenerMarco(n int) ([]byte, error) {
@@ -123,6 +135,7 @@ func EscribirMarcoCompleto (marco int, pid int, contenido []byte) error{
 	fin := inicio + globals.ClientConfig.PageSize
 	
 	copy(globals.MemoriaFisica[inicio:fin], contenido)
+	
 
 	Logger.Info(fmt.Sprintf("## PID: %d - Escritura - Dir. Fisica: %d - Tamanio: %d", pid, marco*globals.ClientConfig.PageSize, globals.ClientConfig.PageSize))
 	return nil
@@ -294,29 +307,6 @@ func AsignarPagina(tabla globals.TablaNivel, indices []int, marco int) error {
 	return nil
 }
 
-func ObtenerMarcoFisico(w http.ResponseWriter, r *http.Request) {
-	var peticion struct {
-		Pid     int   `json:"pid"`
-		Indices []int `json:"indices"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&peticion); err != nil {
-		http.Error(w, "error de formato", http.StatusBadRequest)
-		return
-	}
-
-	marco, err := ObtenerMarcoDesdeIndices(peticion.Pid, peticion.Indices)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
-	}
-
-	resp := map[string]int{"marco": marco}
-	json.NewEncoder(w).Encode(resp)
-
-	Logger.Debug(fmt.Sprintf("PID %d - marco obtenido desde indices %v: %d", peticion.Pid, peticion.Indices, marco))
-}
-
 // ObtenerMarcoDesdeIndices recibe un PID y un slice de indices jerarquicos
 // y devuelve el marco fisico correspondiente a esos indices.
 func ObtenerMarcoDesdeIndices(pid int, indices []int) (int, error) {
@@ -338,6 +328,10 @@ func ObtenerMarcoDesdeIndices(pid int, indices []int) (int, error) {
 		}
 		
 		time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
+
+		globals.MutexMetricasPorProceso.Lock()
+		globals.MetricasPorProceso[pid].AccesosTP++
+		globals.MutexMetricasPorProceso.Unlock()
 
 		if i == len(indices)-1 {
 			return entrada.Marco, nil
@@ -434,7 +428,14 @@ func LeerDireccionFisica(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
+
+	globals.MutexMetricasPorProceso.Lock()
+	globals.MetricasPorProceso[peticion.Pid].Lecturas++
+	globals.MutexMetricasPorProceso.Unlock()
+
 	EnviarRespuestaLectura(w, peticion.Pid, peticion.Marco, peticion.Offset, byteLeido)
+
+	Logger.Debug(fmt.Sprintf("## PID: %d - Lectura - Dir. Fisica: %d - Offset: %d - Byte: %d", peticion.Pid, peticion.Marco*globals.ClientConfig.PageSize, peticion.Offset, byteLeido))
 }
 
 func BuscarByteEnMarco(contenidoMarco []byte, offset int) (byte, error) {
@@ -504,6 +505,12 @@ func EscribirDireccionFisica(w http.ResponseWriter, r *http.Request) {
 	
 	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
 	
+	globals.MutexMetricasPorProceso.Lock()
+	globals.MetricasPorProceso[peticion.Pid].Escrituras++
+	globals.MutexMetricasPorProceso.Unlock()
+
+
+	Logger.Debug(fmt.Sprintf("## PID: %d - Escritura - Dir. Fisica: %d - Offset: %d - Byte: %d", peticion.Pid, peticion.Marco*globals.ClientConfig.PageSize, peticion.Offset, peticion.Byte))
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -550,6 +557,11 @@ func LeerPagina(w http.ResponseWriter, r *http.Request) {
 
 	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
 
+	globals.MutexMetricasPorProceso.Lock()
+	globals.MetricasPorProceso[peticion.Pid].Lecturas++
+	globals.MutexMetricasPorProceso.Unlock()
+
+	Logger.Debug(fmt.Sprintf("## PID: %d - Lectura de pagina - Marco: %d - Tamanio: %d", peticion.Pid, peticion.Marco, len(marcoContenido)))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Write(marcoContenido)	
 }
@@ -574,10 +586,14 @@ func EscribirPagina(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "offset debe ser 0", http.StatusBadRequest)
 		return
 	}
-
-	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
 	
 	EscribirMarcoCompleto(peticion.Marco, peticion.Pid, peticion.Contenido)
+
+	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
+
+	globals.MutexMetricasPorProceso.Lock()
+	globals.MetricasPorProceso[peticion.Pid].Escrituras++
+	globals.MutexMetricasPorProceso.Unlock()
 
 	Logger.Debug(fmt.Sprintf("## PID: %d - Escritura de pagina - Marco: %d - Tamanio: %d", peticion.Pid, peticion.Marco, len(peticion.Contenido)))
 	w.WriteHeader(http.StatusOK)
@@ -618,7 +634,11 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
+	time.Sleep(time.Duration(globals.ClientConfig.SwapDelay) * time.Millisecond)
+
+	globals.MutexMetricasPorProceso.Lock()
+	globals.MetricasPorProceso[pid].BajadasSwap++
+	globals.MutexMetricasPorProceso.Unlock()
 
 	Logger.Info(fmt.Sprintf("Proceso PID %d suspendido correctamente", pid))
 	w.WriteHeader(http.StatusOK)
@@ -635,11 +655,6 @@ func LiberarMemoriaFisica(pid int) error {
 	if err != nil {
 		return fmt.Errorf("error al liberar uno o mas marcos del proceso PID %d: %s", pid, err)
 	}
-
-	// paginasTotales := globals.TablasDeMemoria[pid].PaginasTotales
-	// if len(marcos) != paginasTotales {
-	// 	return fmt.Errorf("no se liberaron todos los marcos del proceso PID %d, se liberaron %d de %d", pid, len(marcos), paginasTotales)
-	// }
 
 	Logger.Debug(fmt.Sprintf("memoria liberada para el proceso PID %d", pid))
 
@@ -674,6 +689,11 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	}
 	
 	time.Sleep(time.Duration(globals.ClientConfig.SwapDelay) * time.Millisecond)
+
+	globals.MutexMetricasPorProceso.Lock()
+	globals.MetricasPorProceso[pid].SubidasMemoria++
+	globals.MutexMetricasPorProceso.Unlock()
+
 	Logger.Info(fmt.Sprintf("Proceso PID %d des-suspendido correctamente", pid))
 	w.WriteHeader(http.StatusOK)
 }
@@ -837,6 +857,12 @@ func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request) {
 	resp := map[string]string{"instruccion": instruccion}
 	json.NewEncoder(w).Encode(resp)
 
+	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
+
+	globals.MutexMetricasPorProceso.Lock()
+	globals.MetricasPorProceso[peticion.Pid].Instrucciones++
+	globals.MutexMetricasPorProceso.Unlock()
+
 	Logger.Info(fmt.Sprintf("## PID: %d - Obtener instruccion: %d - Instruccion: %s", peticion.Pid, peticion.NroInstruccion, instruccion))
 }
 
@@ -877,6 +903,7 @@ func GuardarProcesoEnSwap(pid int) error {
 
 	// Guardar en el mapa de procesos en SWAP
 	GuardarEnMapaDeSwap(pid, base, limite)
+
 	
 	Logger.Debug(fmt.Sprintf("proceso PID %d guardado correctamente en SWAP", pid))
 	return nil
@@ -1157,8 +1184,7 @@ func IniciarServidor() {
 	InicializarEstructurasMemoria()
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/mensaje", RecibirMensaje)
-	mux.HandleFunc("/obtener-marco", ObtenerMarcoFisico)
+
 	Logger.Debug("Memoria iniciado ")
 	err = http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortMemory), mux)
 
@@ -1179,22 +1205,4 @@ func IniciarConfiguracion() error {
 		return err
 	}
 	return nil
-}
-
-func RecibirMensaje(w http.ResponseWriter, r *http.Request) {
-	decoder := json.NewDecoder(r.Body)
-	var mensaje globals.Mensaje
-	err := decoder.Decode(&mensaje)
-	if err != nil {
-		Logger.Error(fmt.Sprintf("Error al decodificar mensaje: %s\n", err.Error()))
-		w.WriteHeader(http.StatusBadRequest)
-		w.Write([]byte("Error al decodificar mensaje"))
-		return
-	}
-
-	Logger.Debug(fmt.Sprintf("Se ha establecido una conexion con: %s\n", r.RemoteAddr))
-	Logger.Info("%+v\n", mensaje)
-
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("ok"))
 }
