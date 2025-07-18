@@ -25,8 +25,8 @@ func main() {
 	http.HandleFunc("/escribir-direccion-fisica", utils.EscribirDireccionFisica)
 
 	//Operaciones en Paginas Completas (CPU)
-	http.HandleFunc("/leer-pagina", utils.LeerPagina)
-	http.HandleFunc("/escribir-pagina", utils.EscribirPagina)
+	http.HandleFunc("/leer-pagina-completa", utils.LeerPagina)
+	http.HandleFunc("/escribir-pagina-completa", utils.EscribirPagina)
 
 	//Memoria SWAP (kernel)
 	http.HandleFunc("/suspender-proceso", utils.SuspenderProceso) 

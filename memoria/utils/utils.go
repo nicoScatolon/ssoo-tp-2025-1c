@@ -240,8 +240,10 @@ func DevolverMarcoPorIndice(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	
 
 	resp := map[string]int{"marco": marco}
+	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(resp)
 
 	Logger.Debug(fmt.Sprintf("PID %d - marco obtenido desde indices %v: %d", peticion.Pid, peticion.Indices, marco))
@@ -453,11 +455,12 @@ func BuscarByteEnMarco(contenidoMarco []byte, offset int) (byte, error) {
 
 // Enviar Byte Leido al CPU
 func EnviarRespuestaLectura(w http.ResponseWriter, pid int, marco int, offset int, byteLeido byte) {
+	
 	response := map[string]interface{}{
 		"pid":    pid,
 		"marco":  marco,
 		"offset": offset,
-		"byte":   byteLeido,
+		"byte":   int(byteLeido),
 	}
 
 	w.Header().Set("Content-Type", "application/json")
