@@ -7,16 +7,34 @@ import (
 )
 
 func main() {
+	// Inicializar Configuracion
 	utils.ConfigurarLogger()
 	utils.IniciarServidor()
 
+	// Solicitudes de Kernel
+	http.HandleFunc("POST /inicializar-proceso-en-memoria", utils.InicializarProceso)
+
+	//Instrucciones (CPU)
 	http.HandleFunc("/pedir-instruccion", utils.RecibirSolicitudDeIntruccionDeCPU)
 
-
-	http.HandleFunc("POST /inicializar-proceso-en-memoria", utils.InicializarProceso)
+	//Traduccio de Direcciones (Indice de entradas a marco) (CPU)
 	http.HandleFunc("/obtener-marco", utils.DevolverMarcoPorIndice)
-	http.HandleFunc("/suspender-proceso", utils.SuspenderProceso) //revisar func
-	http.HandleFunc("/des-suspender-proceso", utils.DesSuspenderProceso) //revisar func
-	http.HandleFunc("/realizar-dump", utils.MemoryDump) //revisar func
+
+	//Operaciones en Bytes (CPU)
+	http.HandleFunc("/leer-direccion-fisica", utils.LeerDireccionFisica)
+	http.HandleFunc("/escribir-direccion-fisica", utils.EscribirDireccionFisica)
+
+	//Operaciones en Paginas Completas (CPU)
+	http.HandleFunc("/leer-pagina", utils.LeerPagina)
+	http.HandleFunc("/escribir-pagina", utils.EscribirPagina)
+
+	//Memoria SWAP (kernel)
+	http.HandleFunc("/suspender-proceso", utils.SuspenderProceso) 
+	http.HandleFunc("/des-suspender-proceso", utils.DesSuspenderProceso)
+
+	//Archivo DUMP (Kernel)
+	http.HandleFunc("/realizar-dump", utils.MemoryDump) 
+
+	//Finalizar Proceso (Kernel)
 	http.HandleFunc("/finalizar-proceso", utils.FinalizarProceso)
 }

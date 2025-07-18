@@ -90,11 +90,8 @@ type Metricas struct {
 
 const TOTAL_ESTADOS = 8 //se harcodea el valor (viene asi desde kernel)
 
-
-
 // Memoria de usuario
 var MemoriaFisica []byte //Un slice (vector) de la memoria fisica
-
 
 // Tablas de paginas
 var TablasDeMemoria = make(map[int]*TablaPorProceso) //Tabla de PID a Tabla Raiz del proceso
@@ -102,10 +99,8 @@ var TablasDeMemoria = make(map[int]*TablaPorProceso) //Tabla de PID a Tabla Raiz
 // Instrucciones por proceso (pid), archivo de pseudocodigo
 var InstruccionesPorProceso = make(map[int][]string)
 
-
 var TotalFrames int
 var BitmapMarcos []bool // false = libre
-
 
 // Mutexes para evitar race conditions
 var MutexMemoriaFisica sync.Mutex
@@ -117,7 +112,7 @@ var MutexProcesosEnSwap sync.RWMutex
 var MutexArchivoInstrucciones sync.Mutex
 
 // Metricas por proceso (PID, metricas)
-var MetricasPorProceso = make(map[int]Metricas)
+var MetricasPorProceso = make(map[int]*Metricas)
 
 // Procesos en SWAP
 var ProcesosEnSwap = make(map[int]*InfoProcesoSWAP) // PID -> Proceso

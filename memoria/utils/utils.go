@@ -81,6 +81,14 @@ func InicializarProcesoEnMemoria (info globals.InfoInstruccionesProceso) error{
 	return nil
 }
 
+func InicializarMetricas(pid int) {
+	globals.MutexMetricasPorProceso.Lock()
+	defer globals.MutexMetricasPorProceso.Unlock()
+
+	if _, exists := globals.MetricasPorProceso[pid]; !exists {
+		globals.MetricasPorProceso[pid] = &globals.Metricas{}
+	}
+}
 // Dividir la memoria en marcos
 // devuelve una porcion de memoria correspondiente al marco dado
 func ObtenerMarco(n int) ([]byte, error) {
@@ -394,9 +402,9 @@ func CalcularMarcosNecesarios(tamanio int, pageSize int) (int, error) {
 // --- Leer Direccion Fisica ---
 func LeerDireccionFisica(w http.ResponseWriter, r *http.Request) {
 	var peticion struct {
-		pid    int `json:"pid"`
-		marco int `json:"marco"`
-		offset int `json:"offset"`
+		Pid    int `json:"pid"`
+		Marco  int `json:"marco"`
+		Offset int `json:"offset"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&peticion); err != nil {
 		Logger.Error(fmt.Sprintf("error al decodificar JSON de lectura: %s", err))
@@ -405,28 +413,28 @@ func LeerDireccionFisica(w http.ResponseWriter, r *http.Request) {
 	}
 
 	globals.MutexTablasDeMemoria.RLock()
-	if !globals.TablasDeMemoria[peticion.pid].MarcosAsignados[peticion.marco] {
-		Logger.Error(fmt.Sprintf("error marco no corresponde al proceso %d", peticion.pid))
+	if !globals.TablasDeMemoria[peticion.Pid].MarcosAsignados[peticion.Marco] {
+		Logger.Error(fmt.Sprintf("error marco no corresponde al proceso %d", peticion.Pid))
 		http.Error(w, "marco no corresponde al PID", http.StatusInternalServerError)
 		return
 	}
 	globals.MutexTablasDeMemoria.RUnlock()
 
-	marcoContenido, err := ObtenerMarco(peticion.marco)
+	marcoContenido, err := ObtenerMarco(peticion.Marco)
 	if err != nil {
-		Logger.Error(fmt.Sprintf("error al obtener marco %d: %s", peticion.marco, err))
+		Logger.Error(fmt.Sprintf("error al obtener marco %d: %s", peticion.Marco, err))
 		return
 	}
-	
-	byteLeido, err := BuscarByteEnMarco(marcoContenido, peticion.offset)
-	
+
+	byteLeido, err := BuscarByteEnMarco(marcoContenido, peticion.Offset)
+
 	if err != nil {
-		Logger.Error(fmt.Sprintf("error al buscar byte en marco %d, offset %d: %s", peticion.marco, peticion.offset, err))
+		Logger.Error(fmt.Sprintf("error al buscar byte en marco %d, offset %d: %s", peticion.Marco, peticion.Offset, err))
 		http.Error(w, "error al buscar byte en marco", http.StatusInternalServerError)
 		return
 	}
 	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
-	EnviarRespuestaLectura(w, peticion.pid, peticion.marco, peticion.offset, byteLeido)	
+	EnviarRespuestaLectura(w, peticion.Pid, peticion.Marco, peticion.Offset, byteLeido)
 }
 
 func BuscarByteEnMarco(contenidoMarco []byte, offset int) (byte, error) {
@@ -480,10 +488,100 @@ func EscribirDireccionFisica(w http.ResponseWriter, r *http.Request) {
 	}
 	globals.MutexTablasDeMemoria.Unlock()
 
+	marcoContenido, err := ObtenerMarco(peticion.Marco)
+	if err != nil {
+		Logger.Error(fmt.Sprintf("error al obtener marco %d: %s", peticion.Marco, err))
+		return
+	}
+	
+	contenidoMarco, err := EscribirByteEnMarco(marcoContenido, peticion.Offset, peticion.Byte)
+	if err != nil {
+		Logger.Error(fmt.Sprintf("error al escribir byte en marco %d, offset %d: %s", peticion.Marco, peticion.Offset, err))
+		http.Error(w, "error al escribir byte en marco", http.StatusInternalServerError)
+		return
+	}
+	EscribirMarcoCompleto(peticion.Marco, peticion.Pid, contenidoMarco)
+	
+	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
+	
+	w.WriteHeader(http.StatusOK)
 }
+
+func EscribirByteEnMarco(contenidoMarco []byte, offset int, byteEscrito byte) ([]byte, error) {
+	globals.MutexMemoriaFisica.Lock()
+	defer globals.MutexMemoriaFisica.Unlock()
+
+	if offset < 0 || offset >= len(contenidoMarco) {
+		return nil, fmt.Errorf("offset fuera de rango: %d", offset)
+	}
+	contenidoMarco[offset] = byteEscrito
+
+	return contenidoMarco,nil
+}
+
+
+
 // --- Leer Marco ---
+func LeerPagina(w http.ResponseWriter, r *http.Request) {
+	var peticion struct {
+		Pid   int `json:"pid"`
+		Marco int `json:"marco"`
+		Offset int `json:"offset"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&peticion); err != nil {
+		Logger.Error(fmt.Sprintf("error al decodificar JSON de lectura de pagina: %s", err))
+		http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
+		return
+	}
+
+	if peticion.Offset != 0 {
+		Logger.Error(fmt.Sprintf("error al leer pagina: offset debe ser inicio de pagina, fue recibido %d", peticion.Offset))
+		http.Error(w, "offset debe ser 0", http.StatusBadRequest)
+		return
+	}
+
+	marcoContenido, err := ObtenerMarco(peticion.Marco)
+	if err != nil {
+		Logger.Error(fmt.Sprintf("error al obtener marco %d: %s", peticion.Marco, err))
+		http.Error(w, "error al obtener marco", http.StatusInternalServerError)
+		return
+	}
+
+	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Write(marcoContenido)	
+}
 
 // -- Escribir Marco ---
+func EscribirPagina(w http.ResponseWriter, r *http.Request) {
+	var peticion struct {
+		Pid   int `json:"pid"`
+		Marco int `json:"marco"`
+		Offset int `json:"offset"`
+		Contenido []byte `json:"contenido"` // Contenido a escribir en el marco
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&peticion); err != nil {
+		Logger.Error(fmt.Sprintf("error al decodificar JSON de lectura de pagina: %s", err))
+		http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
+		return
+	}
+
+	if peticion.Offset != 0 {
+		Logger.Error(fmt.Sprintf("error al leer pagina: offset debe ser inicio de pagina, fue recibido %d", peticion.Offset))
+		http.Error(w, "offset debe ser 0", http.StatusBadRequest)
+		return
+	}
+
+	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
+	
+	EscribirMarcoCompleto(peticion.Marco, peticion.Pid, peticion.Contenido)
+
+	Logger.Debug(fmt.Sprintf("## PID: %d - Escritura de pagina - Marco: %d - Tamanio: %d", peticion.Pid, peticion.Marco, len(peticion.Contenido)))
+	w.WriteHeader(http.StatusOK)
+}
 
 // --- Suspension del Proceso ---
 func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
@@ -519,6 +617,8 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error al liberar memoria", http.StatusInternalServerError)
 		return
 	}
+
+	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
 
 	Logger.Info(fmt.Sprintf("Proceso PID %d suspendido correctamente", pid))
 	w.WriteHeader(http.StatusOK)
@@ -572,7 +672,8 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error al cargar desde SWAP", http.StatusInternalServerError)
 		return
 	}
-
+	
+	time.Sleep(time.Duration(globals.ClientConfig.SwapDelay) * time.Millisecond)
 	Logger.Info(fmt.Sprintf("Proceso PID %d des-suspendido correctamente", pid))
 	w.WriteHeader(http.StatusOK)
 }
@@ -776,7 +877,7 @@ func GuardarProcesoEnSwap(pid int) error {
 
 	// Guardar en el mapa de procesos en SWAP
 	GuardarEnMapaDeSwap(pid, base, limite)
-
+	
 	Logger.Debug(fmt.Sprintf("proceso PID %d guardado correctamente en SWAP", pid))
 	return nil
 }
