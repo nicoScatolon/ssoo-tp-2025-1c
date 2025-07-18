@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 
 
+
 	"github.com/sisoputnfrba/tp-golang/memoria/globals"
 )
 
@@ -1175,7 +1176,7 @@ func ConfigurarLogger() {
 func IniciarServidor() {
 	globals.ClientConfig = &globals.Config{}
 	err := IniciarConfiguracion()
-
+	ConfigurarLogger()
 	if err != nil {
 		Logger.Error(fmt.Sprintf("No se pudo cargar la configuracion: %s", err.Error()))
 	}

@@ -8,9 +8,9 @@ import (
 
 func main() {
 	// Inicializar Configuracion
-	utils.ConfigurarLogger()
 	utils.IniciarServidor()
-
+	//utils.ConfigurarLogger()
+	
 	// Solicitudes de Kernel
 	http.HandleFunc("POST /inicializar-proceso-en-memoria", utils.InicializarProceso)
 
