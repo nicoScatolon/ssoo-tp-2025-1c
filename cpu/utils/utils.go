@@ -56,6 +56,7 @@ type PeticionMarco struct {
 	Indices []int `json:"indices"`
 }
 
+// Inicialización y Configuración
 func IniciarConfiguracionCPU() {
 	globals.ConfigCPU = &globals.Config{}
 	config = globals.ConfigCPU
@@ -81,6 +82,7 @@ func RealizarHandshake(identificador string) {
 	}
 }
 
+// Handlers
 func HandleDispatch(w http.ResponseWriter, r *http.Request) {
 	var ctx ContextoEjecucion
 	err := json.NewDecoder(r.Body).Decode(&ctx)
@@ -95,6 +97,63 @@ func HandleDispatch(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte("OK"))
 }
 
+func HandleInterrupt(w http.ResponseWriter, r *http.Request) {
+	var datos struct {
+		PID int `json:"pid"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&datos); err != nil {
+		http.Error(w, "Error decodificando interrupción", http.StatusBadRequest)
+		return
+	}
+
+	interrupcionesMu.Lock()
+	canal, existe := interrupciones[datos.PID]
+	if !existe {
+		canal = make(chan struct{}, 1)
+		interrupciones[datos.PID] = canal
+	}
+	// enviar interrupción
+	select {
+	case canal <- struct{}{}:
+		Logger.Debug("Señal de interrupción enviada", "pid", datos.PID)
+	default:
+		// Si ya había una interrupción pendiente, no hacemos nada
+	}
+	interrupcionesMu.Unlock()
+
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("Interrupción recibida"))
+}
+
+func HandleContinuar(w http.ResponseWriter, r *http.Request) {
+	var datos struct {
+		PID    int    `json:"pid"`
+		Motivo string `json:"motivo"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&datos); err != nil {
+		http.Error(w, "Error decodificando JSON", http.StatusBadRequest)
+		return
+	}
+
+	Logger.Debug("Recibido CONTINUAR", "pid", datos.PID, "motivo", datos.Motivo)
+
+	canalesMu.Lock()
+	canal, existe := canalesContinuar[datos.PID]
+	canalesMu.Unlock()
+
+	if existe {
+		canal <- datos.Motivo // desbloquear canal
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("OK"))
+	} else {
+		Logger.Warn("No existe canal de espera para PID", "pid", datos.PID)
+		http.Error(w, "PID no esperando", http.StatusNotFound)
+	}
+}
+
+// Ciclo de Instrucción
 func EjecutarProceso(ctx ContextoEjecucion) {
 	for {
 		instr, err := ObtenerInstruccion(ctx)
@@ -225,35 +284,96 @@ func VerificarInterrupcion(pid int) bool {
 	}
 }
 
-func HandleInterrupt(w http.ResponseWriter, r *http.Request) {
-	var datos struct {
-		PID int `json:"pid"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&datos); err != nil {
-		http.Error(w, "Error decodificando interrupción", http.StatusBadRequest)
-		return
-	}
-
-	interrupcionesMu.Lock()
-	canal, existe := interrupciones[datos.PID]
-	if !existe {
-		canal = make(chan struct{}, 1)
-		interrupciones[datos.PID] = canal
-	}
-	// enviar interrupción
-	select {
-	case canal <- struct{}{}:
-		Logger.Debug("Señal de interrupción enviada", "pid", datos.PID)
-	default:
-		// Si ya había una interrupción pendiente, no hacemos nada
-	}
-	interrupcionesMu.Unlock()
-
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("Interrupción recibida"))
+func EnviarInterrupcionAlKernel(ctx ContextoEjecucion) {
+	url := fmt.Sprintf("http://%s:%d/interrupt", config.IPKernel, config.PuertoKernel)
+	body, _ := json.Marshal(map[string]int{
+		"pid": ctx.PID,
+		"pc":  ctx.PC,
+	})
+	http.Post(url, "application/json", bytes.NewBuffer(body))
+	Logger.Info("## Llega interrupción al puerto Interrupt")
 }
 
+// Syscall al Kernel
+var canalesContinuar = make(map[int]chan string) // PID → canal (con motivo)
+var canalesMu sync.Mutex
+
+func EnviarSyscallAlKernelYEsperar(ctx ContextoEjecucion, instr *Instruccion) {
+	// Registrar canal de espera por PID
+	canalesMu.Lock()
+	canal := make(chan string)
+	canalesContinuar[ctx.PID] = canal
+	canalesMu.Unlock()
+
+	// Enviar syscall al Kernel
+	body := map[string]interface{}{
+		"pid":         ctx.PID,
+		"pc":          ctx.PC,
+		"instruccion": instr.Tipo,
+		"args":        instr,
+		"cpu_id":      globals.IdCPU,
+	}
+	jsonBody, _ := json.Marshal(body)
+	resp, err := http.Post(fmt.Sprintf("http://%s:%d/syscall", config.IPKernel, config.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
+	if err != nil {
+		Logger.Error("Error enviando syscall al Kernel", "error", err)
+		return
+	}
+	resp.Body.Close()
+
+	Logger.Debug("Esperando confirmación de Kernel para continuar", "pid", ctx.PID)
+
+	// Espera bloqueante hasta que el Kernel responda con /continuar
+	<-canal
+
+	// Convertir tipo de instrucción al motivo esperado por Kernel
+	motivoFinal := TraducirMotivoSyscall(instr.Tipo)
+
+	Logger.Debug("Syscall finalizada", "pid", ctx.PID, "motivo", motivoFinal)
+
+	// Notificar al Kernel
+	NotificarRetornoAlKernel(ctx.PID, ctx.PC, motivoFinal)
+
+	// Limpiar canal
+	canalesMu.Lock()
+	delete(canalesContinuar, ctx.PID)
+	canalesMu.Unlock()
+}
+
+func TraducirMotivoSyscall(tipo string) string {
+	switch tipo {
+	case "EXIT":
+		return "Fin de proceso"
+	case "IO":
+		return "Interrupcion"
+	case "DUMP_MEMORY":
+		return "Dump memory"
+	case "INIT_PROC":
+		return "Iniciar proceso"
+	default:
+		return "Desconocido"
+	}
+}
+
+func NotificarRetornoAlKernel(pid, pc int, motivo string) {
+	body := map[string]interface{}{
+		"pid":    pid,
+		"pc":     pc,
+		"motivo": motivo,
+		"cpu_id": globals.IdCPU,
+	}
+	jsonBody, _ := json.Marshal(body)
+	resp, err := http.Post(fmt.Sprintf("http://%s:%d/retorno", config.IPKernel, config.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
+	if err != nil {
+		Logger.Error("Error notificando retorno al Kernel", "error", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	Logger.Debug("Notificado retorno al Kernel", "pid", pid, "pc", pc, "motivo", motivo)
+}
+
+// MMU, TLB y Caché
 func TraducirDireccion(pid int, direccionLogica int) (direccionFisica int, numeroPagina int, err error) {
 	tamPagina := globals.ConfigCPU.PageSize
 	numeroPagina = direccionLogica / tamPagina
@@ -393,6 +513,7 @@ func LimpiarTLBPorPID(pid int) {
 	tlb = nuevaTLB
 }
 
+// Memoria y Caché
 func LeerMemoria(pid, dirFisica, tam int) string {
 	url := fmt.Sprintf("http://%s:%d/read", config.IPMemoria, config.PuertoMemoria)
 	body, _ := json.Marshal(map[string]interface{}{
@@ -416,121 +537,6 @@ func EscribirEnMemoria(pid, dirFisica int, data string) {
 		"data": data,
 	})
 	http.Post(url, "application/json", bytes.NewBuffer(body))
-}
-
-var canalesContinuar = make(map[int]chan string) // PID → canal (con motivo)
-var canalesMu sync.Mutex
-
-func EnviarSyscallAlKernelYEsperar(ctx ContextoEjecucion, instr *Instruccion) {
-	// Registrar canal de espera por PID
-	canalesMu.Lock()
-	canal := make(chan string)
-	canalesContinuar[ctx.PID] = canal
-	canalesMu.Unlock()
-
-	// Enviar syscall al Kernel
-	body := map[string]interface{}{
-		"pid":         ctx.PID,
-		"pc":          ctx.PC,
-		"instruccion": instr.Tipo,
-		"args":        instr,
-		"cpu_id":      globals.IdCPU,
-	}
-	jsonBody, _ := json.Marshal(body)
-	resp, err := http.Post(fmt.Sprintf("http://%s:%d/syscall", config.IPKernel, config.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
-	if err != nil {
-		Logger.Error("Error enviando syscall al Kernel", "error", err)
-		return
-	}
-	resp.Body.Close()
-
-	Logger.Debug("Esperando confirmación de Kernel para continuar", "pid", ctx.PID)
-
-	// Espera bloqueante hasta que el Kernel responda con /continuar
-	<-canal
-
-	// Convertir tipo de instrucción al motivo esperado por Kernel
-	motivoFinal := TraducirMotivoSyscall(instr.Tipo)
-
-	Logger.Debug("Syscall finalizada", "pid", ctx.PID, "motivo", motivoFinal)
-
-	// Notificar al Kernel
-	NotificarRetornoAlKernel(ctx.PID, ctx.PC, motivoFinal)
-
-	// Limpiar canal
-	canalesMu.Lock()
-	delete(canalesContinuar, ctx.PID)
-	canalesMu.Unlock()
-}
-
-func TraducirMotivoSyscall(tipo string) string {
-	switch tipo {
-	case "EXIT":
-		return "Fin de proceso"
-	case "IO":
-		return "Interrupcion"
-	case "DUMP_MEMORY":
-		return "Dump memory"
-	case "INIT_PROC":
-		return "Iniciar proceso"
-	default:
-		return "Desconocido"
-	}
-}
-
-func HandleContinuar(w http.ResponseWriter, r *http.Request) {
-	var datos struct {
-		PID    int    `json:"pid"`
-		Motivo string `json:"motivo"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&datos); err != nil {
-		http.Error(w, "Error decodificando JSON", http.StatusBadRequest)
-		return
-	}
-
-	Logger.Debug("Recibido CONTINUAR", "pid", datos.PID, "motivo", datos.Motivo)
-
-	canalesMu.Lock()
-	canal, existe := canalesContinuar[datos.PID]
-	canalesMu.Unlock()
-
-	if existe {
-		canal <- datos.Motivo // desbloquear canal
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte("OK"))
-	} else {
-		Logger.Warn("No existe canal de espera para PID", "pid", datos.PID)
-		http.Error(w, "PID no esperando", http.StatusNotFound)
-	}
-}
-
-func NotificarRetornoAlKernel(pid, pc int, motivo string) {
-	body := map[string]interface{}{
-		"pid":    pid,
-		"pc":     pc,
-		"motivo": motivo,
-		"cpu_id": globals.IdCPU,
-	}
-	jsonBody, _ := json.Marshal(body)
-	resp, err := http.Post(fmt.Sprintf("http://%s:%d/retorno", config.IPKernel, config.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
-	if err != nil {
-		Logger.Error("Error notificando retorno al Kernel", "error", err)
-		return
-	}
-	defer resp.Body.Close()
-
-	Logger.Debug("Notificado retorno al Kernel", "pid", pid, "pc", pc, "motivo", motivo)
-}
-
-func EnviarInterrupcionAlKernel(ctx ContextoEjecucion) {
-	url := fmt.Sprintf("http://%s:%d/interrupt", config.IPKernel, config.PuertoKernel)
-	body, _ := json.Marshal(map[string]int{
-		"pid": ctx.PID,
-		"pc":  ctx.PC,
-	})
-	http.Post(url, "application/json", bytes.NewBuffer(body))
-	Logger.Info("## Llega interrupción al puerto Interrupt")
 }
 
 func BuscarEnCache(pid, pagina int) (string, bool) {
@@ -616,7 +622,7 @@ func LimpiarCachePorPID(pid int) {
 	cache = nuevaCache
 }
 
-// ---------------CONFIGURACIONES---------------
+// Logger
 var Logger *slog.Logger
 
 func ConfigurarLogger(identificador string) {
