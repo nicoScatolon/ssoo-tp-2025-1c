@@ -60,10 +60,15 @@ type TablaNivel map[int]*EntradaTabla
 
 type TablaPorProceso struct{ //una por PID
 	TablaRaiz TablaNivel
-	PaginasTotales int	 //revisar si se guarda este dato!!!
-	//logs metricas
+	MarcosAsignados map[int]bool //marcos asignados al proceso
 }
 
+
+
+//revisar
+type Mensaje struct {
+	Mensaje string `json:"mensaje"`
+}
 
 type InfoProcesoSWAP struct {
 	Pid         int
@@ -109,6 +114,7 @@ var MutexInstruccionesPorProceso sync.RWMutex
 var MutexMetricasPorProceso sync.RWMutex
 var MutexArchivoSwap sync.Mutex
 var MutexProcesosEnSwap sync.RWMutex
+var MutexArchivoInstrucciones sync.Mutex
 
 // Metricas por proceso (PID, metricas)
 var MetricasPorProceso = make(map[int]Metricas)

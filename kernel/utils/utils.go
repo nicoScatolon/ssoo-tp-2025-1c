@@ -309,9 +309,7 @@ func PlanificarCPConFIFO() {
 		}
 	}()
 }
-		}
-	}
-}
+
 
 // ---------------COLAS---------------
 var ColasEstados = make(map[int]*ColaProcesos)
