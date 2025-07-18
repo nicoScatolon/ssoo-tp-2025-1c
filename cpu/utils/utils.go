@@ -173,7 +173,7 @@ func EjecutarProceso(ctx ContextoEjecucion) {
 
 // Fetch
 func ObtenerInstruccion(ctx ContextoEjecucion) (*Instruccion, error) {
-	url := fmt.Sprintf("http://%s:%d/get-instruction", config.IPMemoria, config.PuertoMemoria)
+	url := fmt.Sprintf("http://%s:%d/pedir-instruccion", config.IPMemoria, config.PuertoMemoria)
 	body, _ := json.Marshal(map[string]int{"pid": ctx.PID, "pc": ctx.PC})
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
@@ -515,7 +515,7 @@ func LimpiarTLBPorPID(pid int) {
 
 // Memoria y Caché
 func LeerMemoria(pid, dirFisica, tam int) string {
-	url := fmt.Sprintf("http://%s:%d/read", config.IPMemoria, config.PuertoMemoria)
+	url := fmt.Sprintf("http://%s:%d/leer-direccion-fisica", config.IPMemoria, config.PuertoMemoria)
 	body, _ := json.Marshal(map[string]interface{}{
 		"pid":  pid,
 		"dir":  dirFisica,
@@ -530,7 +530,7 @@ func LeerMemoria(pid, dirFisica, tam int) string {
 }
 
 func EscribirEnMemoria(pid, dirFisica int, data string) {
-	url := fmt.Sprintf("http://%s:%d/write", config.IPMemoria, config.PuertoMemoria)
+	url := fmt.Sprintf("http://%s:%d/escribir-direccion-fisica", config.IPMemoria, config.PuertoMemoria)
 	body, _ := json.Marshal(map[string]interface{}{
 		"pid":  pid,
 		"dir":  dirFisica,
