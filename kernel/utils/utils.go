@@ -68,11 +68,11 @@ type DispositivoIO struct {
 	IP             string
 	Puerto         int
 	Ocupado        bool
-	ColaBloqueados []ProcesoIo // Lista de Procesos bloqueados esperando este IO
+	ColaBloqueados []*ProcesoIo // Lista de Procesos bloqueados esperando este IO
 }
 type ProcesoIo struct {
 	NombreIO string `json:"nombreio"`
-	PID      int    `json:"pid"`
+	Pid      int    `json:"pid"`
 	Duracion int    `json:"duracion"`
 }
 type GestorRespuestas struct {
@@ -123,6 +123,8 @@ var (
 var (
 	ProcesoABlocked = make(chan struct{}, 1) // PID de procesos que pasan a BLOCKED
 	FinDeIO         = make(chan int)         // PID de procesos que finalizan IO
+	IODisponible    = make(chan string)
+	Motivo          = make(chan bool)
 )
 var MemoriaDisponible = make(chan struct{}, 1) //Usamos un canal con buffer 1 para no bloquear al emisor si ya hay un aviso pendiente
 var NuevoProcesoEnNew = make(chan struct{}, 1)
@@ -1009,7 +1011,7 @@ func RegistrarModulo(nombre, ip string, puerto int) {
 		IP:             ip,
 		Puerto:         puerto,
 		Ocupado:        false,
-		ColaBloqueados: []ProcesoIo{},
+		ColaBloqueados: []*ProcesoIo{},
 	}
 
 	Logger.Debug(fmt.Sprintf("Dispositivo IO registrado: %s (%s:%d)\n", nombre, ip, puerto))
@@ -1054,35 +1056,41 @@ func ObtenerSiguienteBloqueado(nombre string) *ProcesoIo {
 	if io, ok := modulosIO[nombre]; ok && len(io.ColaBloqueados) > 0 {
 		proceso := io.ColaBloqueados[0]
 		io.ColaBloqueados = io.ColaBloqueados[1:]
-		return &proceso
+		return proceso
 	}
 	return nil
 }
-func AgregarABloqueados(proceso ProcesoIo) {
+func AgregarABloqueados(procesoio *ProcesoIo) {
 	mutexIO.Lock()
 	defer mutexIO.Unlock()
-	if io, ok := modulosIO[proceso.NombreIO]; ok {
-		io.ColaBloqueados = append(io.ColaBloqueados, proceso)
+	if io, ok := modulosIO[procesoio.NombreIO]; ok {
+		io.ColaBloqueados = append(io.ColaBloqueados, procesoio)
 	}
 }
 
 // ------------------HTTP IO------------------
-func RecibirFinIO(w http.ResponseWriter, r *http.Request) {
+func RecibirFinIO(w http.ResponseWriter, r *http.Request) bool {
 	var data struct {
 		Pid         int    `json:"pid"`
 		Dispositivo string `json:"dispositivo"`
+		FinIo       bool   `json:"finio"`
 	}
 
 	json.NewDecoder(r.Body).Decode(&data)
 	Logger.Debug(fmt.Sprintf("Finalizacion de IO %d", data.Pid))
 
+	Motivo <- data.FinIo
+	if data.FinIo {
+		IODisponible <- data.Dispositivo
+	}
 	// Notificar al planificador
 	FinDeIO <- data.Pid
 
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
+	return data.FinIo
 }
-func EnviarSolicitudIO(ip string, puerto int, pid int, duracion int) {
+func EnviarPeticionIO(ip string, puerto int, pid int, duracion int) {
 	body, _ := json.Marshal(struct {
 		Pid      int `json:"pid"`
 		Duracion int `json:"duracion"`
@@ -1144,7 +1152,7 @@ func EnviarPedidoIO(nombre string, pid int, duracion int) {
 		return
 	}
 
-	data := ProcesoIo{PID: pid, Duracion: duracion}
+	data := ProcesoIo{Pid: pid, Duracion: duracion}
 	body, err := json.Marshal(data)
 	if err != nil {
 		fmt.Println("Error al serializar pedido IO:", err)
@@ -1380,7 +1388,7 @@ func IO(nombreIO string, duracionMs int) {
 	}
 	procesoIO := &ProcesoIo{
 		NombreIO: nombreIO,
-		PID:      pid,
+		Pid:      pid,
 		Duracion: duracionMs,
 	}
 
@@ -1389,23 +1397,30 @@ func IO(nombreIO string, duracionMs int) {
 	ActualizarMetricas(&proceso.Pcb, ESTADO_EXECUTE, int(duracion.Milliseconds()))
 
 	ColasEstados[ESTADO_BLOCKED].Encolar(proceso)
+	Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado EXEC al estado BLOCKED", proceso.Pcb.Pid))
 	select {
 	case ProcesoABlocked <- struct{}{}:
-		AgregarABloqueados(*procesoIO)
-		Logger.Debug("Se agrega proceso a cola de bloqueados")
+		Logger.Debug("Se informo que hay un nuevo proceso bloqueado por IO")
 	default:
-		Logger.Debug("No se informo que hay un nuevo proceso bloqueado")
+		Logger.Debug("No se informo que hay un nuevo proceso bloqueado por IO")
 	}
 
 	io := Obtener(nombreIO)
 
 	if io.Ocupado {
-		fmt.Printf("IO %s ocupado. Bloqueando proceso.\n", nombreIO)
+		Logger.Debug(fmt.Sprintf("IO %s ocupado. Bloqueando proceso en la cola de IO <%s>.\n", nombreIO))
+		AgregarABloqueados(procesoIO)
 	} else {
-		fmt.Printf("IO %s libre. Enviando proceso al módulo.\n", nombreIO)
+		Logger.Info(fmt.Sprintf("## (<PID%d>) - Bloqueado por IO: <%s>"), procesoIO.Pid, procesoIO.NombreIO)
 		Ocupar(nombreIO)
-		//aca hay que enviar el PID y la duracion a IO
+		EnviarPeticionIO(io.IP, io.Puerto, procesoIO.Pid, procesoIO.Duracion)
 	}
+	Motivo := <-Motivo
+	if Motivo {
+		nombre := <-IODisponible
+
+	}
+
 }
 
 // ---------------METRICAS---------------
