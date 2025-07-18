@@ -51,6 +51,11 @@ type EntradaCache struct {
 	Referencia bool
 }
 
+type PeticionMarco struct {
+	PID     int   `json:"pid"`
+	Indices []int `json:"indices"`
+}
+
 func IniciarConfiguracionCPU() {
 	globals.ConfigCPU = &globals.Config{}
 	config = globals.ConfigCPU
@@ -101,7 +106,7 @@ func EjecutarProceso(ctx ContextoEjecucion) {
 
 		if VerificarInterrupcion(ctx.PID) {
 			Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
-			NotificarRetornoAlKernel(ctx.PID, ctx.PC, "INTERRUPCION")
+			NotificarRetornoAlKernel(ctx.PID, ctx.PC, "Replanificacion")
 			return
 		}
 	}
@@ -249,86 +254,137 @@ func HandleInterrupt(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte("Interrupción recibida"))
 }
 
-func TraducirDireccion(pid int, dirLogica int) (int, int, error) {
-	tamPagina := 64 //REVISAR, ESTA HARDCODEADO. Memoria tiene estos datos
-	cantEntradas := 4
-	niveles := 2
+func TraducirDireccion(pid int, direccionLogica int) (direccionFisica int, numeroPagina int, err error) {
+	tamPagina := globals.ConfigCPU.PageSize
+	numeroPagina = direccionLogica / tamPagina
+	desplazamiento := direccionLogica % tamPagina
 
-	nroPagina := dirLogica / tamPagina
-	desplazamiento := dirLogica % tamPagina
-
+	// Intentar TLB
 	tlbMu.Lock()
 	for i, entrada := range tlb {
-		if entrada.PID == pid && entrada.Pagina == nroPagina {
+		if entrada.PID == pid && entrada.Pagina == numeroPagina {
 			tlb[i].Timestamp = time.Now()
 			tlbMu.Unlock()
-			Logger.Info(fmt.Sprintf("PID: %d - TLB HIT - Pagina: %d", pid, nroPagina))
-			return entrada.Marco*tamPagina + desplazamiento, nroPagina, nil
+			Logger.Info(fmt.Sprintf("PID: %d - TLB HIT - Pagina: %d", pid, numeroPagina))
+			return entrada.Marco*tamPagina + desplazamiento, numeroPagina, nil
 		}
 	}
 	tlbMu.Unlock()
-	Logger.Info(fmt.Sprintf("PID: %d - TLB MISS - Pagina: %d", pid, nroPagina))
 
-	// Simulación de consulta de marco
-	marco, err := SolicitarMarcoAMemoria(pid, nroPagina, niveles, cantEntradas)
+	// TLB Miss → pedir a Memoria
+	indices := calcularIndices(numeroPagina)
+	marco, err := solicitarMarcoDesdeMemoria(pid, indices)
 	if err != nil {
-		return 0, nroPagina, err
+		return 0, numeroPagina, err
 	}
-	Logger.Info(fmt.Sprintf("PID: %d - OBTENER MARCO - Página: %d - Marco: %d", pid, nroPagina, marco))
 
-	AgregarATLB(pid, nroPagina, marco)
-	return marco*tamPagina + desplazamiento, nroPagina, nil
+	Logger.Info(fmt.Sprintf("PID: %d - OBTENER MARCO - Pagina: %d - Marco: %d", pid, numeroPagina, marco))
+	agregarATLB(pid, numeroPagina, marco)
+	return marco*tamPagina + desplazamiento, numeroPagina, nil
 }
 
-func SolicitarMarcoAMemoria(pid, pagina, niveles, entradas int) (int, error) {
-	url := fmt.Sprintf("http://%s:%d/get-frame", config.IPMemoria, config.PuertoMemoria)
-	body, _ := json.Marshal(map[string]int{
-		"pid":      pid,
-		"pagina":   pagina,
-		"niveles":  niveles,
-		"entradas": entradas,
-	})
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+func calcularIndices(pagina int) []int {
+	n := globals.ConfigCPU.NumberOfLevels
+	e := globals.ConfigCPU.EntriesPerPage
+	indices := make([]int, n)
+	resto := pagina
+	for i := n - 1; i >= 0; i-- {
+		pot := 1
+		for j := 0; j < n-1-i; j++ {
+			pot *= e
+		}
+		indices[i] = (resto / pot) % e
+	}
+	return indices
+}
+
+func solicitarMarcoDesdeMemoria(pid int, indices []int) (int, error) {
+	url := fmt.Sprintf("http://%s:%d/obtener-marco", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
+
+	peticion := PeticionMarco{
+		PID:     pid,
+		Indices: indices,
+	}
+
+	jsonBody, err := json.Marshal(peticion)
 	if err != nil {
-		return 0, err
+		Logger.Error("Error serializando petición de marco", "pid", pid, "indices", indices, "error", err)
+		return 0, fmt.Errorf("error serializando petición de marco: %w", err)
+	}
+
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonBody))
+	if err != nil {
+		Logger.Error("Error enviando POST a Memoria", "url", url, "error", err)
+		return 0, fmt.Errorf("error enviando POST a Memoria: %w", err)
 	}
 	defer resp.Body.Close()
 
-	var data map[string]int
-	err = json.NewDecoder(resp.Body).Decode(&data)
-	if err != nil {
-		return 0, err
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		Logger.Error("Respuesta de Memoria con error", "status", resp.StatusCode, "body", string(bodyBytes))
+		return 0, fmt.Errorf("error desde Memoria: %s", string(bodyBytes))
 	}
-	return data["marco"], nil
+
+	var res map[string]int
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		Logger.Error("Error decodificando respuesta de Memoria", "error", err)
+		return 0, fmt.Errorf("error decodificando respuesta de Memoria: %w", err)
+	}
+
+	marco, ok := res["marco"]
+	if !ok {
+		Logger.Error("Respuesta inválida de Memoria: falta campo 'marco'", "respuesta", res)
+		return 0, fmt.Errorf("respuesta de Memoria inválida: falta campo 'marco'")
+	}
+
+	Logger.Debug("Marco recibido correctamente", "pid", pid, "indices", indices, "marco", marco)
+	return marco, nil
 }
 
-func AgregarATLB(pid, pagina, marco int) {
+func agregarATLB(pid, pagina, marco int) {
 	tlbMu.Lock()
 	defer tlbMu.Unlock()
 
-	entrada := EntradaTLB{PID: pid, Pagina: pagina, Marco: marco, Timestamp: time.Now()}
-	if len(tlb) < config.TLBEntries {
-		tlb = append(tlb, entrada)
+	if globals.ConfigCPU.TLBEntries == 0 {
+		Logger.Debug("TLB deshabilitada, no se agrega entrada")
 		return
 	}
 
-	indice := 0
-	if config.TLBReplacement == "LRU" {
-		menor := time.Now()
+	nuevaEntrada := EntradaTLB{
+		PID:       pid,
+		Pagina:    pagina,
+		Marco:     marco,
+		Timestamp: time.Now(),
+	}
+
+	if len(tlb) < globals.ConfigCPU.TLBEntries {
+		tlb = append(tlb, nuevaEntrada)
+		return
+	}
+
+	switch globals.ConfigCPU.TLBReplacement {
+	case "LRU":
+		idxVieja := 0
+		minTime := tlb[0].Timestamp
 		for i, e := range tlb {
-			if e.Timestamp.Before(menor) {
-				indice = i
-				menor = e.Timestamp
+			if e.Timestamp.Before(minTime) {
+				minTime = e.Timestamp
+				idxVieja = i
 			}
 		}
+		tlb[idxVieja] = nuevaEntrada
+	case "FIFO":
+		tlb = append(tlb[1:], nuevaEntrada)
+	default:
+		Logger.Warn("Algoritmo de reemplazo de TLB desconocido", "algoritmo", globals.ConfigCPU.TLBReplacement)
 	}
-	tlb[indice] = entrada
 }
 
 func LimpiarTLBPorPID(pid int) {
 	tlbMu.Lock()
 	defer tlbMu.Unlock()
-	nuevaTLB := []EntradaTLB{}
+
+	var nuevaTLB []EntradaTLB
 	for _, e := range tlb {
 		if e.PID != pid {
 			nuevaTLB = append(nuevaTLB, e)
@@ -391,17 +447,35 @@ func EnviarSyscallAlKernelYEsperar(ctx ContextoEjecucion, instr *Instruccion) {
 	Logger.Debug("Esperando confirmación de Kernel para continuar", "pid", ctx.PID)
 
 	// Espera bloqueante hasta que el Kernel responda con /continuar
-	motivo := <-canal
+	<-canal
 
-	Logger.Debug("Syscall finalizada", "pid", ctx.PID, "motivo", motivo)
+	// Convertir tipo de instrucción al motivo esperado por Kernel
+	motivoFinal := TraducirMotivoSyscall(instr.Tipo)
 
-	// Luego notifica al Kernel el retorno
-	NotificarRetornoAlKernel(ctx.PID, ctx.PC, motivo)
+	Logger.Debug("Syscall finalizada", "pid", ctx.PID, "motivo", motivoFinal)
+
+	// Notificar al Kernel
+	NotificarRetornoAlKernel(ctx.PID, ctx.PC, motivoFinal)
 
 	// Limpiar canal
 	canalesMu.Lock()
 	delete(canalesContinuar, ctx.PID)
 	canalesMu.Unlock()
+}
+
+func TraducirMotivoSyscall(tipo string) string {
+	switch tipo {
+	case "EXIT":
+		return "Fin de proceso"
+	case "IO":
+		return "Interrupcion"
+	case "DUMP_MEMORY":
+		return "Dump memory"
+	case "INIT_PROC":
+		return "Iniciar proceso"
+	default:
+		return "Desconocido"
+	}
 }
 
 func HandleContinuar(w http.ResponseWriter, r *http.Request) {
@@ -478,7 +552,12 @@ func AgregarACache(pid, pagina int, contenido string, modificado bool) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 
-	entrada := EntradaCache{
+	if globals.ConfigCPU.CacheEntries == 0 {
+		Logger.Debug("Caché deshabilitada, no se agrega entrada")
+		return
+	}
+
+	nuevaEntrada := EntradaCache{
 		PID:        pid,
 		Pagina:     pagina,
 		Contenido:  contenido,
@@ -486,33 +565,34 @@ func AgregarACache(pid, pagina int, contenido string, modificado bool) {
 		Referencia: true,
 	}
 
-	if len(cache) < config.CacheEntries {
-		cache = append(cache, entrada)
+	if len(cache) < globals.ConfigCPU.CacheEntries {
+		cache = append(cache, nuevaEntrada)
 		Logger.Info(fmt.Sprintf("PID: %d - Cache Add - Pagina: %d", pid, pagina))
 		return
 	}
 
 	for {
-		v := &cache[punteroClock]
-		if config.CacheReplacement == "CLOCK" {
-			if !v.Referencia {
-				cache[punteroClock] = entrada
-				Logger.Info(fmt.Sprintf("PID: %d - Cache Add - Pagina: %d", pid, pagina))
-				punteroClock = (punteroClock + 1) % config.CacheEntries
-				return
+		victima := &cache[punteroClock]
+		algoritmo := globals.ConfigCPU.CacheReplacement
+
+		condicionClock := algoritmo == "CLOCK" && !victima.Referencia
+		condicionClockM := algoritmo == "CLOCK-M" && !victima.Referencia && !victima.Modificado
+
+		if condicionClock || condicionClockM {
+			if victima.Modificado {
+				df := victima.Pagina * globals.ConfigCPU.PageSize
+				EscribirEnMemoria(victima.PID, df, victima.Contenido)
+				Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Pagina: %d", victima.PID, victima.Pagina))
 			}
-			v.Referencia = false
-		} else if config.CacheReplacement == "CLOCK-M" {
-			if !v.Referencia && !v.Modificado {
-				cache[punteroClock] = entrada
-				Logger.Info(fmt.Sprintf("PID: %d - Cache Add - Pagina: %d", pid, pagina))
-				punteroClock = (punteroClock + 1) % config.CacheEntries
-				return
-			}
-			v.Referencia = false
+
+			cache[punteroClock] = nuevaEntrada
+			Logger.Info(fmt.Sprintf("PID: %d - Cache Replace - Pagina: %d", pid, pagina))
+			punteroClock = (punteroClock + 1) % globals.ConfigCPU.CacheEntries
+			return
 		}
 
-		punteroClock = (punteroClock + 1) % config.CacheEntries
+		victima.Referencia = false
+		punteroClock = (punteroClock + 1) % globals.ConfigCPU.CacheEntries
 	}
 }
 
@@ -521,12 +601,16 @@ func LimpiarCachePorPID(pid int) {
 	defer cacheMu.Unlock()
 
 	var nuevaCache []EntradaCache
-	for _, e := range cache {
-		if e.PID != pid {
-			nuevaCache = append(nuevaCache, e)
-		} else if e.Modificado {
-			// Simula actualización en Memoria
-			// Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Página: %d - Frame: %d", e.PID, e.Pagina, frame))
+	for _, entrada := range cache {
+		if entrada.PID != pid {
+			nuevaCache = append(nuevaCache, entrada)
+			continue
+		}
+		if entrada.Modificado {
+			df := entrada.Pagina * globals.ConfigCPU.PageSize
+			EscribirEnMemoria(entrada.PID, df, entrada.Contenido)
+			Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Pagina: %d - Frame: %d",
+				entrada.PID, entrada.Pagina, entrada.Pagina))
 		}
 	}
 	cache = nuevaCache

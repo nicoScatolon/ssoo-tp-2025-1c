@@ -14,6 +14,9 @@ type Config struct {
 	CacheReplacement string `json:"cache_replacement"`
 	CacheDelay       int    `json:"cache_delay"`
 	LogLevel         string `json:"log_level"`
+	PageSize         int    `json:"page_size"`
+	EntriesPerPage   int    `json:"entries_per_page"`
+	NumberOfLevels   int    `json:"number_of_levels"`
 }
 
 var ConfigCPU *Config
