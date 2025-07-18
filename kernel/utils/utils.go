@@ -121,8 +121,8 @@ var (
 	ReadyChan    = make(chan struct{}, 1) // Canal para avisar que hay proceso READY
 )
 var (
-	ProcesoABlocked = make(chan struct{}, 1) // PID de procesos que pasan a BLOCKED
-	FinDeIO         = make(chan int)         // PID de procesos que finalizan IO
+	ProcesoABlocked = make(chan int) // PID de procesos que pasan a BLOCKED
+	FinDeIO         = make(chan int) // PID de procesos que finalizan IO
 	IODisponible    = make(chan string)
 	Motivo          = make(chan bool)
 )
@@ -737,12 +737,14 @@ func PlanificarMedianoPlazo() {
 				// IO informa fin de operación
 				proceso := ColasEstados[ESTADO_BLOCKED].BuscarYRemover(pid)
 				if proceso != nil {
+					//Actualizar metricas
 					Logger.Debug(fmt.Sprintf("PID %d: encontrado en BLOCKED", pid))
 					// BLOCKED → READY
 					ColasEstados[ESTADO_READY].Encolar(proceso)
-					log.Printf("## (<PID:%d>) finalizo Io y pasa a READY", pid)
+					Logger.Info(fmt.Sprintf("## (<PID:%d>) finalizo IO y pasa a READY", pid))
 					select {
 					case ReadyChan <- struct{}{}:
+						Logger.Debug("Se manda señal de que hay proceso en READY")
 					default:
 					}
 				} else {
@@ -750,8 +752,8 @@ func PlanificarMedianoPlazo() {
 					// No está en BLOCKED, revisar SUSP_BLOCKED
 					proceso = ColasEstados[ESTADO_SUSP_BLOCKED].BuscarYRemover(pid)
 					if proceso != nil {
+						//Actualizar Metricas
 						Logger.Debug(fmt.Sprintf("PID %d: encontrado en SUSP_BLOCKED", pid))
-						// SUSP_BLOCKED → SUSP_READY
 						ColasEstados[ESTADO_SUSP_READY].Encolar(proceso)
 						Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado SUSP_BLOCKED al estado SUSP_READY (Fin de IO)", pid))
 					} else {
@@ -1002,7 +1004,7 @@ func NotificarMemoriaSuspender(pid int) {
 }
 
 // ---------------IO---------------
-func RegistrarModulo(nombre, ip string, puerto int) {
+func RegistrarModulo(nombre string, ip string, puerto int) {
 	mutexIO.Lock()
 	defer mutexIO.Unlock()
 
@@ -1013,7 +1015,8 @@ func RegistrarModulo(nombre, ip string, puerto int) {
 		Ocupado:        false,
 		ColaBloqueados: []*ProcesoIo{},
 	}
-
+	Motivo <- true
+	IODisponible <- nombre
 	Logger.Debug(fmt.Sprintf("Dispositivo IO registrado: %s (%s:%d)\n", nombre, ip, puerto))
 }
 
@@ -1077,14 +1080,13 @@ func RecibirFinIO(w http.ResponseWriter, r *http.Request) bool {
 	}
 
 	json.NewDecoder(r.Body).Decode(&data)
-	Logger.Debug(fmt.Sprintf("Finalizacion de IO %d", data.Pid))
 
 	Motivo <- data.FinIo
-	if data.FinIo {
-		IODisponible <- data.Dispositivo
-	}
-	// Notificar al planificador
+	IODisponible <- data.Dispositivo
 	FinDeIO <- data.Pid
+
+	// Notificar al planificador
+	Logger.Debug(fmt.Sprintf("Desconexion de IO %d", data.Pid))
 
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
@@ -1332,7 +1334,7 @@ func EXIT() {
 		Logger.Error(fmt.Sprintf("Error: Memoria no confirmó la finalización del proceso PID %d. Abortando transición a EXIT.", proceso.Pcb.Pid))
 		return
 	}
-	Logger.Info(fmt.Sprintf("## (<PID>) - Finaliza el proceso %d", pid))
+	Logger.Info(fmt.Sprintf("## (<PID%d>) - Finaliza el proceso", pid))
 	proceso := ColasEstados[ESTADO_EXECUTE].BuscarYRemover(pid)
 
 	// 3. Actualizar métricas por paso de EXECUTE a EXIT
@@ -1363,7 +1365,7 @@ func DUMP_MEMORY() {
 	ColasEstados[ESTADO_BLOCKED].Encolar(proceso)
 	Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado EXEC al estado BLOCKED", proceso.Pcb.Pid))
 	select {
-	case ProcesoABlocked <- struct{}{}:
+	case ProcesoABlocked <- proceso.Pcb.Pid:
 		Logger.Debug("Se informo que hay un nuevo proceso bloqueado")
 	default:
 		Logger.Debug("No se informo que hay un nuevo proceso bloqueado")
@@ -1415,11 +1417,35 @@ func IO(nombreIO string, duracionMs int) {
 		Ocupar(nombreIO)
 		EnviarPeticionIO(io.IP, io.Puerto, procesoIO.Pid, procesoIO.Duracion)
 	}
-	Motivo := <-Motivo
-	if Motivo {
-		nombre := <-IODisponible
 
-	}
+	go func() {
+		for {
+			Motivo := <-Motivo
+			nombre := <-IODisponible
+			if Motivo {
+				// Desencolar y reenviar al siguiente
+				siguienteProceso := ObtenerSiguienteBloqueado(nombre)
+				if siguienteProceso != nil {
+					EnviarPedidoIO(nombre, siguienteProceso.Pid, siguienteProceso.Duracion)
+					Ocupar(nombre)
+					Logger.Debug(fmt.Sprintf("Enviando proceso %d al IO %s.\n", procesoIO.Pid, nombre))
+				}
+			} else {
+				for len(ColaBloqueados) > 0 {
+					// Desencolás el primer proceso
+					proceso := nombre.ColaBloqueados[0] //va el io no "nombre"
+					nombre.ColaBloqueados = nombre.ColaBloqueados[1:]
+
+					// Encolás su PID en otra cola
+					ColaExit.EncolarPID(proceso.Pid)
+
+					// Ejecutás EXIT
+					EXIT()
+				}
+
+			}
+		}
+	}()
 
 }
 
@@ -1485,60 +1511,4 @@ func IniciarServidor() {
 		panic("Abortando por falla al conectarse con el servidor")
 	}
 	//select {}
-}
-
-func RecibirMotivo(w http.ResponseWriter, r *http.Request) {
-	var data struct {
-		CpuID      int             `json:"cpu_id"`
-		PID        int             `json:"pid"`
-		PC         int             `json:"pc"`
-		Motivo     string          `json:"motivo"`
-		Parametros json.RawMessage `json:"parametros"`
-	}
-
-	if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
-		http.Error(w, "JSON inválido", http.StatusBadRequest)
-		return
-	}
-
-	Logger.Info(fmt.Sprintf("Syscall recibida: ## (<PID:%d>) - Solicitó syscall: <%s>", data.PID, data.Tipo))
-
-	switch data.Motivo {
-	case "INIT_PROC":
-		var params struct {
-			Archivo string `json:"archivo_pseudocodigo"`
-			Tamanio int    `json:"tamanio"`
-		}
-		if err := json.Unmarshal(data.Parametros, &params); err != nil {
-			http.Error(w, "Parámetros inválidos para INIT_PROC", http.StatusBadRequest)
-			return
-		}
-		go INIT_PROC(params.Archivo, params.Tamanio)
-
-	case "IO":
-		var params struct {
-			Dispositivo string `json:"dispositivo"`
-			Tiempo      int    `json:"tiempo"`
-		}
-		if err := json.Unmarshal(data.Parametros, &params); err != nil {
-			http.Error(w, "Parámetros inválidos para IO", http.StatusBadRequest)
-			return
-		}
-		go IO(params.Dispositivo, params.Tiempo)
-
-	case "EXIT":
-		//go EXIT()
-
-	case "DUMP_MEMORY":
-		//go DUMP_MEMORY()
-
-	case "DESALOJO":
-	default:
-		http.Error(w, "Motivo desconocido", http.StatusBadRequest)
-		Logger.Error("Motivo no reconocido")
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("Motivo recibido y procesando"))
 }
