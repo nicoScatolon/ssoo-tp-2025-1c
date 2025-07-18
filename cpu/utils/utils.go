@@ -8,12 +8,18 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"sync"
+	"strconv"
 	"time"
+	"sync"
 
 	"github.com/sisoputnfrba/tp-golang/cpu/globals"
-	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
+
+type Handshake struct {
+	Identificador string `json:"identificador"`
+	IP            string `json:"ip"`
+	Puerto        int    `json:"puerto"`
+}
 
 type ContextoEjecucion struct {
 	PID int `json:"pid"`
@@ -21,15 +27,16 @@ type ContextoEjecucion struct {
 }
 
 type Instruccion struct {
-	Tipo        string `json:"tipo"`
-	Direccion   int    `json:"direccion,omitempty"`
-	Tamaño      int    `json:"tamaño,omitempty"`
-	Valor       string `json:"valor,omitempty"`
-	Dispositivo string `json:"dispositivo,omitempty"`
-	TiempoIO    int    `json:"tiempo_io,omitempty"`
+	Tipo        string `json:"tipo"`                     //Tipo de instrucción: NOOP, READ, WRITE, GOTO, IO, INIT_PROC, DUMP_MEMORY, EXIT
+	NombreArch  string `json:"nombre_archivo,omitempty"` //Nombre del archivo De instrucciones
+	Direccion   int    `json:"direccion,omitempty"`      // para READ, WRITE
+	Tamaño      int    `json:"tamaño,omitempty"`         // para INIT_PROC y READ
+	Valor       string `json:"valor,omitempty"`          // para GOTO
+	Dispositivo string `json:"dispositivo,omitempty"`    // para IO
+	TiempoIO    int    `json:"tiempo_io,omitempty"`      // para IO
 }
 
-var config *globals.Config
+
 var tlb []EntradaTLB
 var cache []EntradaCache
 var tlbMu sync.Mutex
@@ -56,32 +63,122 @@ type PeticionMarco struct {
 	Indices []int `json:"indices"`
 }
 
-// Inicialización y Configuración
-func IniciarConfiguracionCPU() {
-	globals.ConfigCPU = &globals.Config{}
-	config = globals.ConfigCPU
+var canalesContinuar = make(map[int]chan string) // PID → canal (con motivo)
+var canalesMu sync.Mutex
 
-	err := connectionUtils.IniciarConfiguracion("./configsCPU/config.json", config)
-	if err != nil {
-		Logger.Error("Error al cargar la configuración", "error", err)
-		panic(err)
-	}
+var interrupciones = make(map[int]chan struct{})
+var interrupcionesMu sync.Mutex
+
+
+// Inicialización y Configuración
+func LevantarServidorHTTP(puerto int, mux *http.ServeMux) {
+	go func() {
+		Logger.Debug("CPU escuchando en el puerto", "puerto", puerto)
+		if err := http.ListenAndServe(":"+strconv.Itoa(puerto), mux); err != nil {
+			Logger.Error("Error al iniciar servidor HTTP:", "error", err.Error())
+		}
+	}()
 }
 
-func RealizarHandshake(identificador string) {
-	handshake := connectionUtils.Handshake{
-		Identificador: identificador,
-		IP:            config.IPCpu,
-		Puerto:        config.PuertoCPU,
+func IniciarConfiguracionCPU(identificadorCPU string) {
+	globals.ConfigCPU = &globals.Config{}
+
+	configFile, err := os.Open("./configsCPU/config.json")
+	ConfigurarLogger(identificadorCPU)
+	if err != nil {
+		Logger.Error("Error al abrir el archivo de configuración", "error", err)
+		panic(err)
+	}
+	defer configFile.Close()
+
+	jsonParser := json.NewDecoder(configFile)
+	if err := jsonParser.Decode(globals.ConfigCPU); err != nil {
+		Logger.Error("Error al decodificar el archivo de configuración", "error", err)
+		panic(err)
 	}
 
+	globals.IdCPU = identificadorCPU
+}
+
+// Handshake inicial
+func RealizarHandshake(identificador string) {
+	handshake := Handshake{
+		Identificador: identificador,
+		IP:            globals.ConfigCPU.IPCpu,
+		Puerto:        globals.ConfigCPU.PuertoCPU,
+	} 
+
 	Logger.Debug("Enviando handshake al Kernel...")
-	if err := connectionUtils.EnviarHandshake(config.IPKernel, config.PuertoKernel, handshake); err != nil {
+	if err := EnviarHandshake(globals.ConfigCPU.IPKernel, globals.ConfigCPU.PuertoKernel, handshake); err != nil {
 		Logger.Error("Error enviando handshake al Kernel", "error", err)
 		panic(err)
 	}
 }
 
+func EnviarHandshake(ip string, puerto int, handshake Handshake) error {
+	body, err := json.Marshal(handshake)
+	if err != nil {
+		Logger.Error("error codificando handshake:", "error", err.Error())
+		return err
+	}
+
+	url := fmt.Sprintf("http://%s:%d/handshake", ip, puerto)
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		Logger.Error("error enviando handshake a ip:%s puerto:%d -> %s", "ip", ip, "puerto", puerto, "error", err.Error())
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		Logger.Error("respuesta no exitosa del servidor:", "error", resp.Status)
+		return fmt.Errorf("respuesta no exitosa: %s", resp.Status)
+	}
+
+	Logger.Debug("respuesta del servidor:", "status", resp.Status)
+	return nil
+}
+
+// Logger
+var Logger *slog.Logger
+
+func ConfigurarLogger(identificador string) {
+	nombreArchivo := fmt.Sprintf("logs/cpu_%s.log", identificador)
+
+	err := os.MkdirAll("logs", os.ModePerm)
+	if err != nil {
+		Logger.Error("No se pudo crear carpeta de logs", "error", err)
+		panic(err)
+	}
+
+	logFile, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
+	if err != nil {
+		Logger.Error("No se pudo abrir el archivo de log", "archivo", nombreArchivo, "error", err)
+		panic(err)
+	}
+
+	logLevel := slog.LevelInfo
+	switch globals.ConfigCPU.LogLevel {
+	case "DEBUG":
+		logLevel = slog.LevelDebug
+	case "INFO":
+		logLevel = slog.LevelInfo
+	case "WARN":
+		logLevel = slog.LevelWarn
+	case "ERROR":
+		logLevel = slog.LevelError
+	}
+
+	handler := slog.NewTextHandler(io.MultiWriter(os.Stdout, logFile), &slog.HandlerOptions{
+		Level:     logLevel,
+		AddSource: false,
+	})
+
+	Logger = slog.New(handler)
+	Logger.Info("Logger iniciado correctamente", "cpu_id", identificador)
+}
+
+// ======================
 // Handlers
 func HandleDispatch(w http.ResponseWriter, r *http.Request) {
 	var ctx ContextoEjecucion
@@ -128,7 +225,7 @@ func HandleInterrupt(w http.ResponseWriter, r *http.Request) {
 
 func HandleContinuar(w http.ResponseWriter, r *http.Request) {
 	var datos struct {
-		PID    int    `json:"pid"`
+		PID int `json:"pid"`
 		Motivo string `json:"motivo"`
 	}
 
@@ -165,7 +262,7 @@ func EjecutarProceso(ctx ContextoEjecucion) {
 
 		if VerificarInterrupcion(ctx.PID) {
 			Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
-			NotificarRetornoAlKernel(ctx.PID, ctx.PC, "Replanificacion")
+			NotificarInterruptAlKernel(ctx.PID, ctx.PC, "Replanificacion")
 			return
 		}
 	}
@@ -173,7 +270,7 @@ func EjecutarProceso(ctx ContextoEjecucion) {
 
 // Fetch
 func ObtenerInstruccion(ctx ContextoEjecucion) (*Instruccion, error) {
-	url := fmt.Sprintf("http://%s:%d/pedir-instruccion", config.IPMemoria, config.PuertoMemoria)
+	url := fmt.Sprintf("http://%s:%d/pedir-instruccion", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
 	body, _ := json.Marshal(map[string]int{"pid": ctx.PID, "pc": ctx.PC})
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
@@ -197,37 +294,45 @@ func EjecutarInstruccion(instr *Instruccion, ctx *ContextoEjecucion) {
 		ctx.PC++
 
 	case "requiere_traduccion":
-		dirFisica, pagina, err := TraducirDireccion(ctx.PID, instr.Direccion)
+		marco, offset, pagina, err := TraducirDireccion(ctx.PID, instr.Direccion) //pasa el pid y la DL
 		if err != nil {
 			Logger.Error("Error en traducción MMU", "error", err)
 			return
 		}
 
+		var contenido string
 		if instr.Tipo == "READ" {
-			var contenido string
-			if config.CacheEntries > 0 {
+			if globals.ConfigCPU.CacheEntries > 0 {
 				if val, hit := BuscarEnCache(ctx.PID, pagina); hit {
 					contenido = val
 				} else {
-					contenido = LeerMemoria(ctx.PID, dirFisica, instr.Tamaño)
+					contenido, err := LeerMemoria(ctx.PID, marco, offset) //lee un byte de memoria
+					if err != nil {
+						Logger.Error("Error leyendo memoria", "error", err)
+						return
+					}
 					AgregarACache(ctx.PID, pagina, contenido, false)
 				}
 			} else {
-				contenido = LeerMemoria(ctx.PID, dirFisica, instr.Tamaño)
+				contenido, err = LeerMemoria(ctx.PID, marco, offset)
+				if err != nil {
+					Logger.Error("Error leyendo memoria", "error", err)
+					return
+				}
 			}
 
-			Logger.Info(fmt.Sprintf("PID: %d - Acción: LEER - Dirección Física: %d - Valor: %s", ctx.PID, dirFisica, contenido))
+			Logger.Info(fmt.Sprintf("PID: %d - Acción: LEER - Dirección Física: %d %d - Valor: %s", ctx.PID, marco, offset, contenido))
 			fmt.Printf("PID %d: Resultado de READ: %s\n", ctx.PID, contenido)
 			ctx.PC++
 
 		} else if instr.Tipo == "WRITE" {
-			if config.CacheEntries > 0 {
+			if globals.ConfigCPU.CacheEntries > 0 {
 				AgregarACache(ctx.PID, pagina, instr.Valor, true)
 			} else {
-				EscribirEnMemoria(ctx.PID, dirFisica, instr.Valor)
+				EscribirEnMemoria(ctx.PID, marco, offset, instr.Valor)
 			}
 
-			Logger.Info(fmt.Sprintf("PID: %d - Acción: ESCRIBIR - Dirección Física: %d - Valor: %s", ctx.PID, dirFisica, instr.Valor))
+			Logger.Info(fmt.Sprintf("PID: %d - Acción: ESCRIBIR - Dirección Física: %d %d - Valor: %s", ctx.PID, marco, offset, instr.Valor))
 			ctx.PC++
 		}
 
@@ -263,8 +368,7 @@ func DecodificarInstruccion(instr *Instruccion) string {
 }
 
 // CheckInterrupt
-var interrupciones = make(map[int]chan struct{})
-var interrupcionesMu sync.Mutex
+
 
 func VerificarInterrupcion(pid int) bool {
 	interrupcionesMu.Lock()
@@ -284,21 +388,22 @@ func VerificarInterrupcion(pid int) bool {
 	}
 }
 
-func EnviarInterrupcionAlKernel(ctx ContextoEjecucion) {
-	url := fmt.Sprintf("http://%s:%d/interrupt", config.IPKernel, config.PuertoKernel)
-	body, _ := json.Marshal(map[string]int{
-		"pid": ctx.PID,
-		"pc":  ctx.PC,
-	})
-	http.Post(url, "application/json", bytes.NewBuffer(body))
-	Logger.Info("## Llega interrupción al puerto Interrupt")
-}
+// funcion a borrar
+// func EnviarInterrupcionAlKernel(ctx ContextoEjecucion) {
+// 	url := fmt.Sprintf("http://%s:%d/interrupt", config.IPKernel, config.PuertoKernel)
+// 	body, _ := json.Marshal(map[string]int{
+// 		"pid": ctx.PID,
+// 		"pc":  ctx.PC,
+// 	})
+// 	http.Post(url, "application/json", bytes.NewBuffer(body))
+// 	Logger.Info("## Llega interrupción al puerto Interrupt")
+// }
 
 // Syscall al Kernel
-var canalesContinuar = make(map[int]chan string) // PID → canal (con motivo)
-var canalesMu sync.Mutex
 
 func EnviarSyscallAlKernelYEsperar(ctx ContextoEjecucion, instr *Instruccion) {
+	motivoFinal := TraducirMotivoSyscall(instr.Tipo)
+
 	// Registrar canal de espera por PID
 	canalesMu.Lock()
 	canal := make(chan string)
@@ -307,14 +412,13 @@ func EnviarSyscallAlKernelYEsperar(ctx ContextoEjecucion, instr *Instruccion) {
 
 	// Enviar syscall al Kernel
 	body := map[string]interface{}{
-		"pid":         ctx.PID,
-		"pc":          ctx.PC,
-		"instruccion": instr.Tipo,
-		"args":        instr,
-		"cpu_id":      globals.IdCPU,
+		"pid":    ctx.PID,
+		"pc":     ctx.PC,
+		"motivo": motivoFinal,
+		"args":   instr,
 	}
 	jsonBody, _ := json.Marshal(body)
-	resp, err := http.Post(fmt.Sprintf("http://%s:%d/syscall", config.IPKernel, config.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
+	resp, err := http.Post(fmt.Sprintf("http://%s:%d/resultado", globals.ConfigCPU.IPKernel, globals.ConfigCPU.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
 	if err != nil {
 		Logger.Error("Error enviando syscall al Kernel", "error", err)
 		return
@@ -326,13 +430,7 @@ func EnviarSyscallAlKernelYEsperar(ctx ContextoEjecucion, instr *Instruccion) {
 	// Espera bloqueante hasta que el Kernel responda con /continuar
 	<-canal
 
-	// Convertir tipo de instrucción al motivo esperado por Kernel
-	motivoFinal := TraducirMotivoSyscall(instr.Tipo)
-
 	Logger.Debug("Syscall finalizada", "pid", ctx.PID, "motivo", motivoFinal)
-
-	// Notificar al Kernel
-	NotificarRetornoAlKernel(ctx.PID, ctx.PC, motivoFinal)
 
 	// Limpiar canal
 	canalesMu.Lock()
@@ -355,28 +453,28 @@ func TraducirMotivoSyscall(tipo string) string {
 	}
 }
 
-func NotificarRetornoAlKernel(pid, pc int, motivo string) {
+func NotificarInterruptAlKernel(ctx ContextoEjecucion, instr *Instruccion, motivo string) {
 	body := map[string]interface{}{
-		"pid":    pid,
-		"pc":     pc,
+		"pid":    ctx.PID,
+		"pc":     ctx.PC,
 		"motivo": motivo,
-		"cpu_id": globals.IdCPU,
+		"args":   instr,
 	}
 	jsonBody, _ := json.Marshal(body)
-	resp, err := http.Post(fmt.Sprintf("http://%s:%d/retorno", config.IPKernel, config.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
+	resp, err := http.Post(fmt.Sprintf("http://%s:%d/resultado", globals.ConfigCPU.IPKernel, globals.ConfigCPU.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
 	if err != nil {
-		Logger.Error("Error notificando retorno al Kernel", "error", err)
+		Logger.Error("Error notificando al Kernel", "error", err)
 		return
 	}
 	defer resp.Body.Close()
 
-	Logger.Debug("Notificado retorno al Kernel", "pid", pid, "pc", pc, "motivo", motivo)
+	Logger.Debug("Notificado al Kernel", "pid", ctx.PID, "pc", ctx.PC, "motivo", motivo)
 }
 
 // MMU, TLB y Caché
-func TraducirDireccion(pid int, direccionLogica int) (direccionFisica int, numeroPagina int, err error) {
+func TraducirDireccion(pid int, direccionLogica int) (int, int, int, error) { //traducir de DL a DF
 	tamPagina := globals.ConfigCPU.PageSize
-	numeroPagina = direccionLogica / tamPagina
+	numeroPagina := direccionLogica / tamPagina
 	desplazamiento := direccionLogica % tamPagina
 
 	// Intentar TLB
@@ -386,24 +484,24 @@ func TraducirDireccion(pid int, direccionLogica int) (direccionFisica int, numer
 			tlb[i].Timestamp = time.Now()
 			tlbMu.Unlock()
 			Logger.Info(fmt.Sprintf("PID: %d - TLB HIT - Pagina: %d", pid, numeroPagina))
-			return entrada.Marco*tamPagina + desplazamiento, numeroPagina, nil
+			return entrada.Marco, desplazamiento, numeroPagina, nil
 		}
 	}
 	tlbMu.Unlock()
 
 	// TLB Miss → pedir a Memoria
-	indices := calcularIndices(numeroPagina)
-	marco, err := solicitarMarcoDesdeMemoria(pid, indices)
+	indices := CalcularIndices(numeroPagina)
+	marco, err := SolicitarMarcoDesdeMemoria(pid, indices)
 	if err != nil {
-		return 0, numeroPagina, err
+		return -1, desplazamiento, numeroPagina, err
 	}
 
 	Logger.Info(fmt.Sprintf("PID: %d - OBTENER MARCO - Pagina: %d - Marco: %d", pid, numeroPagina, marco))
-	agregarATLB(pid, numeroPagina, marco)
-	return marco*tamPagina + desplazamiento, numeroPagina, nil
+	AgregarATLB(pid, numeroPagina, marco)
+	return marco, desplazamiento, numeroPagina, nil
 }
 
-func calcularIndices(pagina int) []int {
+func CalcularIndices(pagina int) []int {
 	n := globals.ConfigCPU.NumberOfLevels
 	e := globals.ConfigCPU.EntriesPerPage
 	indices := make([]int, n)
@@ -418,15 +516,15 @@ func calcularIndices(pagina int) []int {
 	return indices
 }
 
-func solicitarMarcoDesdeMemoria(pid int, indices []int) (int, error) {
+func SolicitarMarcoDesdeMemoria(pid int, indices []int) (int, error) {
 	url := fmt.Sprintf("http://%s:%d/obtener-marco", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
 
-	peticion := PeticionMarco{
-		PID:     pid,
-		Indices: indices,
+	body := map[string]interface{}{
+		"pid":     pid,
+		"indices": indices,
 	}
 
-	jsonBody, err := json.Marshal(peticion)
+	jsonBody, err := json.Marshal(body)
 	if err != nil {
 		Logger.Error("Error serializando petición de marco", "pid", pid, "indices", indices, "error", err)
 		return 0, fmt.Errorf("error serializando petición de marco: %w", err)
@@ -461,7 +559,7 @@ func solicitarMarcoDesdeMemoria(pid int, indices []int) (int, error) {
 	return marco, nil
 }
 
-func agregarATLB(pid, pagina, marco int) {
+func AgregarATLB(pid int, pagina int, marco int) {
 	tlbMu.Lock()
 	defer tlbMu.Unlock()
 
@@ -513,33 +611,115 @@ func LimpiarTLBPorPID(pid int) {
 	tlb = nuevaTLB
 }
 
-// Memoria y Caché
-func LeerMemoria(pid, dirFisica, tam int) string {
-	url := fmt.Sprintf("http://%s:%d/leer-direccion-fisica", config.IPMemoria, config.PuertoMemoria)
+func LeerMemoria(pid int, marco int, offset int) (string, error) {
+	url := fmt.Sprintf("http://%s:%d/leer-direccion-fisica", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
+
+	// Armar el request
 	body, _ := json.Marshal(map[string]interface{}{
-		"pid":  pid,
-		"dir":  dirFisica,
-		"size": tam,
+		"pid":    pid,
+		"marco":  marco,
+		"offset": offset,
 	})
-	resp, _ := http.Post(url, "application/json", bytes.NewBuffer(body))
+
+	// Enviar POST
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		Logger.Error("Error enviando POST a Memoria", "url", url, "error", err)
+		return "", err
+	}
 	defer resp.Body.Close()
 
-	var result map[string]string
-	json.NewDecoder(resp.Body).Decode(&result)
-	return result["data"]
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		Logger.Error("Respuesta de Memoria con error", "status", resp.StatusCode, "body", string(bodyBytes))
+		return "", fmt.Errorf("error desde Memoria: %s", string(bodyBytes))
+	}
+
+	// Estructura con todos los datos esperados
+	var result struct {
+		PID    int `json:"pid"`
+		Marco  int `json:"marco"`
+		Offset int `json:"offset"`
+		Byte   int `json:"byte"` // Llega como int desde JSON
+	}
+
+	// Decodificar
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		Logger.Error("Error decodificando respuesta JSON", "error", err)
+		return "", err
+	}
+
+	// Validar que la respuesta coincida con lo pedido
+	if result.PID != pid || result.Marco != marco || result.Offset != offset {
+		Logger.Error("Datos inconsistentes en respuesta de Memoria",
+			"esperado_pid", pid, "recibido_pid", result.PID,
+			"esperado_marco", marco, "recibido_marco", result.Marco,
+			"esperado_offset", offset, "recibido_offset", result.Offset,
+		)
+		return "", fmt.Errorf("datos de respuesta no coinciden con lo solicitado")
+	}
+
+	return string(result.Byte), nil
 }
 
-func EscribirEnMemoria(pid, dirFisica int, data string) {
-	url := fmt.Sprintf("http://%s:%d/escribir-direccion-fisica", config.IPMemoria, config.PuertoMemoria)
-	body, _ := json.Marshal(map[string]interface{}{
-		"pid":  pid,
-		"dir":  dirFisica,
-		"data": data,
+func EscribirEnMemoria(pid int, marco int, offset int, data string) error {
+	url := fmt.Sprintf("http://%s:%d/escribir-direccion-fisica", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
+
+	numero, err := strconv.Atoi(data)
+	if err != nil {
+		return fmt.Errorf("error convirtiendo data a int: %w", err)
+	}
+
+	body, err := json.Marshal(map[string]interface{}{
+		"pid":    pid,
+		"marco":  marco,
+		"offset": offset,
+		"byte":   numero,
 	})
-	http.Post(url, "application/json", bytes.NewBuffer(body))
+
+	if err != nil {
+		Logger.Error("Error serializando datos para escribir en memoria", "error", err)
+		return err
+	}
+
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		Logger.Error("Error enviando POST a Memoria", "url", url, "error", err)
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		Logger.Error("Respuesta de Memoria con error", "status", resp.StatusCode, "body", string(bodyBytes))
+		return fmt.Errorf("error desde Memoria: %s", string(bodyBytes))
+	}
+	Logger.Debug("Escritura en memoria exitosa", "pid", pid, "marco", marco, "offset", offset, "data", data)
+	return nil
 }
 
-func BuscarEnCache(pid, pagina int) (string, bool) {
+func PedirPaginaCompleta(pid int, marco int, offset int) ([]byte, error) {
+	url := fmt.Sprintf("http://%s:%d/leer-pagina-completa", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
+
+	body := map[string]interface{}{
+		"pid":    pid,
+		"marco":  marco,
+		"offset": offset,
+	}
+
+	body, _ := json.Marshal(map[string]int{"pid": ctx.PID, "pc": ctx.PC})
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		return nil, err
+	}
+
+	return "", nil
+}
+
+func EscribirPaginaCompleta(pid int, pagina int, offset int, contenido string) error {
+
+	return nil
+}
+
+func BuscarEnCache(pid int, pagina int, offset io.ByteScanner) (string, bool) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 
@@ -620,43 +800,4 @@ func LimpiarCachePorPID(pid int) {
 		}
 	}
 	cache = nuevaCache
-}
-
-// Logger
-var Logger *slog.Logger
-
-func ConfigurarLogger(identificador string) {
-	nombreArchivo := fmt.Sprintf("logs/cpu_%s.log", identificador)
-
-	err := os.MkdirAll("logs", os.ModePerm)
-	if err != nil {
-		Logger.Error("No se pudo crear carpeta de logs", "error", err)
-		panic(err)
-	}
-
-	logFile, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
-	if err != nil {
-		Logger.Error("No se pudo abrir el archivo de log", "archivo", nombreArchivo, "error", err)
-		panic(err)
-	}
-
-	logLevel := slog.LevelInfo
-	switch globals.ConfigCPU.LogLevel {
-	case "DEBUG":
-		logLevel = slog.LevelDebug
-	case "INFO":
-		logLevel = slog.LevelInfo
-	case "WARN":
-		logLevel = slog.LevelWarn
-	case "ERROR":
-		logLevel = slog.LevelError
-	}
-
-	handler := slog.NewTextHandler(io.MultiWriter(os.Stdout, logFile), &slog.HandlerOptions{
-		Level:     logLevel,
-		AddSource: false,
-	})
-
-	Logger = slog.New(handler)
-	Logger.Info("Logger iniciado correctamente", "cpu_id", identificador)
 }

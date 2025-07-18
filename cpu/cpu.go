@@ -7,7 +7,6 @@ import (
 
 	"github.com/sisoputnfrba/tp-golang/cpu/globals"
 	"github.com/sisoputnfrba/tp-golang/cpu/utils"
-	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
 func main() {
@@ -16,10 +15,8 @@ func main() {
 		log.Fatalln("Debe indicar un Identificador CPU.")
 	}
 	identificadorCPU := os.Args[1]
-	globals.IdCPU = identificadorCPU
 
-	utils.IniciarConfiguracionCPU()
-	utils.ConfigurarLogger(identificadorCPU)
+	utils.IniciarConfiguracionCPU(identificadorCPU)
 
 	puerto := globals.ConfigCPU.PuertoCPU
 
@@ -33,5 +30,5 @@ func main() {
 
 	utils.RealizarHandshake(identificadorCPU)
 
-	connectionUtils.LevantarServidorHTTP("CPU", puerto, mux)
+	utils.LevantarServidorHTTP(puerto, mux)
 }
