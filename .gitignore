@@ -35,3 +35,9 @@ Thumbs.db
 *.img
 
 * [^.]*
+
+# Ejecutable compilado de Go
+memoria
+kernel
+io
+cpu
