@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"math"
 
 	"github.com/sisoputnfrba/tp-golang/cpu/globals"
 )
@@ -39,8 +40,8 @@ type Instruccion struct {
 	TiempoIO    int    `json:"tiempo_io,omitempty"`      // para IO
 }
 
-var tlb []EntradaTLB
-var cache []EntradaCache
+var tlb = make(map[int]*EntradaTLB)
+var cache = make(map[int]*EntradaCache)
 var tlbMu sync.Mutex
 var cacheMu sync.Mutex
 var punteroClock int
@@ -300,20 +301,27 @@ func EjecutarInstruccion(instr []string, ctx *ContextoEjecucion) {
 		ctx.PC++
 
 	case "requiere_traduccion":
-		pagina, offset := offsetBuscarNumeroPaginaYOffset(instr[1])
+		pagina, offset, err := BuscarNumeroPaginaYOffset(instr[1])
 		// marco, offset, pagina, err := TraducirDireccion(ctx.PID, instr[1]) //pasa el pid y la DL
 		// if err != nil {
 		// 	Logger.Error("Error en traducción MMU", "error", err)
 		// 	return
 		// }
 
-		var contenido string
+		var contenido byte
 		if instr[0] == "READ" {
 			if globals.ConfigCPU.CacheEntries > 0 {
-				if val, hit := BuscarEnCache(ctx.PID, pagina); hit {
+				if val, hit := BuscarEnCache(ctx.PID, pagina, offset); hit {
 					contenido = val
 				} else {
-					contenido, err := LeerMemoria(ctx.PID, marco, offset) 
+					marco, offset, pagina, err := TraducirDireccion(ctx.PID, pagina, offset) //pasa el pid y la DL
+					if err != nil {
+						Logger.Error("Error en traducción MMU", "error", err)
+						return
+					}
+
+					contenido, err := PedirPaginaCompleta(ctx.PID, marco, offset) 
+
 					if err != nil {
 						Logger.Error("Error leyendo memoria", "error", err)
 						return
@@ -508,24 +516,20 @@ func NotificarInterruptAlKernel(ctx ContextoEjecucion, instr []string, motivo st
 
 
 // MMU, TLB y Caché
-func BuscarNumeroPaginaYOffset (direccionLogica int) (int, int) {
-	tamPagina := globals.ConfigCPU.PageSize
-	numeroPagina := direccionLogica / tamPagina
-	desplazamiento := direccionLogica % tamPagina
-	return numeroPagina, desplazamiento
-}
-
-
-func TraducirDireccion(pid int, DL string) (int, int, int, error) { //traducir de DL a DF
-	direccionLogica, err := strconv.Atoi(DL)
+func BuscarNumeroPaginaYOffset (dirLogica string) (int, int, error) {
+	direccionLogica, err := strconv.Atoi(dirLogica)
 	if err != nil {
 		fmt.Println("Error al convertir:", err)
-		return -1, -1, -1, fmt.Errorf("error al convertir dirección lógica: %w", err)
+		return -1, -1, err
 	}
+	
 	tamPagina := globals.ConfigCPU.PageSize
 	numeroPagina := direccionLogica / tamPagina
 	desplazamiento := direccionLogica % tamPagina
+	return numeroPagina, desplazamiento, nil
+}
 
+func TraducirDireccion(pid int, numeroPagina int, desplazamiento int) (int, int, int, error) { //traducir de DL a DF
 	// Intentar TLB
 	tlbMu.Lock()
 	for i, entrada := range tlb {
@@ -539,7 +543,7 @@ func TraducirDireccion(pid int, DL string) (int, int, int, error) { //traducir d
 	tlbMu.Unlock()
 
 	// TLB Miss → pedir a Memoria
-	indices := CalcularIndices(numeroPagina)
+	indices, err := CalcularIndices(numeroPagina)
 	marco, err := SolicitarMarcoDesdeMemoria(pid, indices)
 	if err != nil {
 		return -1, desplazamiento, numeroPagina, err
@@ -553,18 +557,32 @@ func TraducirDireccion(pid int, DL string) (int, int, int, error) { //traducir d
 }
 
 func CalcularIndices(pagina int) ([]int, error) {
-	n := globals.ConfigCPU.NumberOfLevels
+	numLevel := globals.ConfigCPU.NumberOfLevels
 	cant_entradas_tabla := globals.ConfigCPU.EntriesPerPage
 	
-	indices := make([]int, n)
-	for i=0; i < n; i++ {
-		indices[i] = floor(pagina  / cant_entradas_tabla ^ (n - i)) % cant_entradas_tabla
-		if indices[i] > cant_entradas_tabla {
-			return nil, fmt.Errorf("índice calculado fuera de rango: %d (máximo permitido: %d)", indices[i], e)
+	indices := make([]int, numLevel)
+	for i := 0; i < numLevel; i++ {
+		
+		divisor := potenciaEnteros(cant_entradas_tabla, n-i)
+		entrada := (pagina / divisor) % cant_entradas_tabla
+
+		if entrada < 0 || entrada >= cant_entradas_tabla {
+
+			return nil, fmt.Errorf("índice calculado fuera de rango: %d (nivel: %d)", entrada, i)
 		}
+		indices[i] = entrada
 	}
 	return indices, nil
 }
+
+func potenciaEnteros(base int, exp int) int {
+	result := 1
+	for i := 0; i < exp; i++ {
+		result *= base
+	}
+	return result
+}
+
 
 // func CalcularIndices(pagina int) []int {
 // 	n := globals.ConfigCPU.NumberOfLevels
@@ -795,7 +813,7 @@ func PedirPaginaCompleta(pid int, marco int, offset int) ([]byte, error) {
 }
 
 
-func EscribirPaginaCompleta(pid int, pagina int, offset int, contenido string) error {
+func EscribirPaginaCompleta(pid int, marco int, offset int, contenido []byte) error {
 	url := fmt.Sprintf("http://%s:%d/escribir-pagina-completa", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
 
 	body, err := json.Marshal(map[string]interface{}{
@@ -827,7 +845,7 @@ func EscribirPaginaCompleta(pid int, pagina int, offset int, contenido string) e
 	return nil
 }
 
-func BuscarEnCache(pid int, pagina int, offset ) (string, bool) {
+func BuscarEnCache(pid int, pagina int, offset int) (byte, bool) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 
@@ -838,11 +856,11 @@ func BuscarEnCache(pid int, pagina int, offset ) (string, bool) {
 			return cache[i].Contenido, true
 		}
 	}
-	Logger.Info(fmt.Sprintf("PID: %d - Cache Miss - Pagina: %d", pid, pagina))Referencia
-	return "", false
+	Logger.Info(fmt.Sprintf("PID: %d - Cache Miss - Pagina: %d", pid, pagina))
+	return 0, false
 }
 
-func AgregarACache(pid, pagina int, contenido string, modificado bool) {
+func AgregarACache(pid int, pagina int, contenido []byte, modificado bool) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 
@@ -875,7 +893,7 @@ func AgregarACache(pid, pagina int, contenido string, modificado bool) {
 		if condicionClock || condicionClockM {
 			if victima.Modificado {
 				df := victima.Pagina * globals.ConfigCPU.PageSize
-				EscribirEnMemoria(victima.PID, df, victima.Contenido)
+				EscribirPaginaCompleta(victima.PID, victima.Pagina , 0, victima.Contenido) //revisar y corregir
 				Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Pagina: %d", victima.PID, victima.Pagina))
 			}
 
