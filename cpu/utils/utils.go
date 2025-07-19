@@ -3,14 +3,17 @@ package utils
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"image/color/palette"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
-	"time"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/sisoputnfrba/tp-golang/cpu/globals"
 )
@@ -35,7 +38,6 @@ type Instruccion struct {
 	Dispositivo string `json:"dispositivo,omitempty"`    // para IO
 	TiempoIO    int    `json:"tiempo_io,omitempty"`      // para IO
 }
-
 
 var tlb []EntradaTLB
 var cache []EntradaCache
@@ -262,51 +264,56 @@ func EjecutarProceso(ctx ContextoEjecucion) {
 
 		if VerificarInterrupcion(ctx.PID) {
 			Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
-			NotificarInterruptAlKernel(ctx.PID, ctx.PC, "Replanificacion")
+			NotificarInterruptAlKernel(ctx, instr, "Replanificacion")
 			return
 		}
 	}
 }
 
 // Fetch
-func ObtenerInstruccion(ctx ContextoEjecucion) (*Instruccion, error) {
+func ObtenerInstruccion(ctx ContextoEjecucion) ([]string, error) {
 	url := fmt.Sprintf("http://%s:%d/pedir-instruccion", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
-	body, _ := json.Marshal(map[string]int{"pid": ctx.PID, "pc": ctx.PC})
+	body, _ := json.Marshal(map[string]int{
+		"pid": ctx.PID, 
+		"nroInstruccion": ctx.PC,
+	})
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	var instr Instruccion
-	json.NewDecoder(resp.Body).Decode(&instr)
+	var instruccion string
+	json.NewDecoder(resp.Body).Decode(&instruccion)
 	Logger.Info(fmt.Sprintf("## PID: %d - FETCH - Program Counter: %d", ctx.PID, ctx.PC))
-	Logger.Info(fmt.Sprintf("## PID: %d - Ejecutando: %s - %v", ctx.PID, instr.Tipo, instr))
-	return &instr, nil
+	Logger.Debug("Instrucción obtenida", "instruccion", instruccion)
+
+	return strings.Fields(instruccion), nil
 }
 
 // Execute
-func EjecutarInstruccion(instr *Instruccion, ctx *ContextoEjecucion) {
-	switch DecodificarInstruccion(instr) {
+func EjecutarInstruccion(instr []string, ctx *ContextoEjecucion) {
+	switch DecodificarInstruccion(instr[0]) {
 
 	case "noop":
 		time.Sleep(100 * time.Millisecond)
 		ctx.PC++
 
 	case "requiere_traduccion":
-		marco, offset, pagina, err := TraducirDireccion(ctx.PID, instr.Direccion) //pasa el pid y la DL
-		if err != nil {
-			Logger.Error("Error en traducción MMU", "error", err)
-			return
-		}
+		pagina, offset := offsetBuscarNumeroPaginaYOffset(instr[1])
+		// marco, offset, pagina, err := TraducirDireccion(ctx.PID, instr[1]) //pasa el pid y la DL
+		// if err != nil {
+		// 	Logger.Error("Error en traducción MMU", "error", err)
+		// 	return
+		// }
 
 		var contenido string
-		if instr.Tipo == "READ" {
+		if instr[0] == "READ" {
 			if globals.ConfigCPU.CacheEntries > 0 {
 				if val, hit := BuscarEnCache(ctx.PID, pagina); hit {
 					contenido = val
 				} else {
-					contenido, err := LeerMemoria(ctx.PID, marco, offset) //lee un byte de memoria
+					contenido, err := LeerMemoria(ctx.PID, marco, offset) 
 					if err != nil {
 						Logger.Error("Error leyendo memoria", "error", err)
 						return
@@ -314,7 +321,13 @@ func EjecutarInstruccion(instr *Instruccion, ctx *ContextoEjecucion) {
 					AgregarACache(ctx.PID, pagina, contenido, false)
 				}
 			} else {
-				contenido, err = LeerMemoria(ctx.PID, marco, offset)
+				for offset; offset < len(instr[2]); offset++ {
+					contenido, err = LeerMemoria(ctx.PID, marco, offset) //lee un byte de memoria
+					if err != nil {
+						Logger.Error("Error escribiendo en memoria", "offset", offset, "error", err)
+						return
+					}
+				}
 				if err != nil {
 					Logger.Error("Error leyendo memoria", "error", err)
 					return
@@ -325,19 +338,31 @@ func EjecutarInstruccion(instr *Instruccion, ctx *ContextoEjecucion) {
 			fmt.Printf("PID %d: Resultado de READ: %s\n", ctx.PID, contenido)
 			ctx.PC++
 
-		} else if instr.Tipo == "WRITE" {
+		} else if instr[0] == "WRITE" {
 			if globals.ConfigCPU.CacheEntries > 0 {
-				AgregarACache(ctx.PID, pagina, instr.Valor, true)
+				AgregarACache(ctx.PID, pagina, instr[2], true)
 			} else {
-				EscribirEnMemoria(ctx.PID, marco, offset, instr.Valor)
+				var i = 0
+				for offset; offset < len(instr[2]); offset++ {
+					err := EscribirEnMemoria(ctx.PID, marco, offset, instr[2][i])
+					i++
+					if err != nil {
+						Logger.Error("Error escribiendo en memoria", "offset", offset, "error", err)
+						return
+					}
+				}
 			}
-
-			Logger.Info(fmt.Sprintf("PID: %d - Acción: ESCRIBIR - Dirección Física: %d %d - Valor: %s", ctx.PID, marco, offset, instr.Valor))
+			Logger.Info(fmt.Sprintf("PID: %d - Acción: ESCRIBIR - Dirección Física: %d %d - Valor: %s", ctx.PID, marco, offset, instr[1]))
 			ctx.PC++
 		}
 
-	case "salto":
-		ctx.PC = instr.Direccion
+	case "goto":
+		var err error
+		ctx.PC, err = strconv.Atoi(instr[1])
+		if err != nil {
+			Logger.Error("Error al convertir GOTO a entero", "error", err)
+			return
+		}
 
 	case "syscall":
 		LimpiarTLBPorPID(ctx.PID)
@@ -347,19 +372,19 @@ func EjecutarInstruccion(instr *Instruccion, ctx *ContextoEjecucion) {
 		Logger.Debug("Syscall ejecutada, proceso detenido", "pid", ctx.PID)
 		return
 	case "invalida":
-		Logger.Warn("Instrucción desconocida", "tipo", instr.Tipo)
+		Logger.Warn("Instrucción desconocida", "tipo", instr[0])
 	}
 }
 
 // Decode
-func DecodificarInstruccion(instr *Instruccion) string {
-	switch instr.Tipo {
+func DecodificarInstruccion(instr string) string {
+	switch instr {
 	case "NOOP":
 		return "noop"
 	case "READ", "WRITE":
 		return "requiere_traduccion"
 	case "GOTO":
-		return "salto"
+		return "goto"
 	case "IO", "INIT_PROC", "DUMP_MEMORY", "EXIT":
 		return "syscall"
 	default:
@@ -401,8 +426,8 @@ func VerificarInterrupcion(pid int) bool {
 
 // Syscall al Kernel
 
-func EnviarSyscallAlKernelYEsperar(ctx ContextoEjecucion, instr *Instruccion) {
-	motivoFinal := TraducirMotivoSyscall(instr.Tipo)
+func EnviarSyscallAlKernelYEsperar(ctx ContextoEjecucion, instr []string) {
+	motivoFinal := TraducirMotivoSyscall(instr[0])
 
 	// Registrar canal de espera por PID
 	canalesMu.Lock()
@@ -410,12 +435,19 @@ func EnviarSyscallAlKernelYEsperar(ctx ContextoEjecucion, instr *Instruccion) {
 	canalesContinuar[ctx.PID] = canal
 	canalesMu.Unlock()
 
+	cantidad, err := strconv.Atoi(instr[2])
+	if err != nil {
+		Logger.Error("Error al convertir instr[2] a int", "valor", instr[2], "error", err)
+		return
+	}
+
 	// Enviar syscall al Kernel
 	body := map[string]interface{}{
 		"pid":    ctx.PID,
 		"pc":     ctx.PC,
 		"motivo": motivoFinal,
-		"args":   instr,
+		"args1":   instr[1],
+		"args2":   cantidad,
 	}
 	jsonBody, _ := json.Marshal(body)
 	resp, err := http.Post(fmt.Sprintf("http://%s:%d/resultado", globals.ConfigCPU.IPKernel, globals.ConfigCPU.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
@@ -453,12 +485,15 @@ func TraducirMotivoSyscall(tipo string) string {
 	}
 }
 
-func NotificarInterruptAlKernel(ctx ContextoEjecucion, instr *Instruccion, motivo string) {
+func NotificarInterruptAlKernel(ctx ContextoEjecucion, instr []string, motivo string) {
 	body := map[string]interface{}{
 		"pid":    ctx.PID,
 		"pc":     ctx.PC,
 		"motivo": motivo,
-		"args":   instr,
+		// "args1":   instr[1],
+		// "args2":   instr[2],
+		"args1":   "",
+		"args2":   0,
 	}
 	jsonBody, _ := json.Marshal(body)
 	resp, err := http.Post(fmt.Sprintf("http://%s:%d/resultado", globals.ConfigCPU.IPKernel, globals.ConfigCPU.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
@@ -471,8 +506,22 @@ func NotificarInterruptAlKernel(ctx ContextoEjecucion, instr *Instruccion, motiv
 	Logger.Debug("Notificado al Kernel", "pid", ctx.PID, "pc", ctx.PC, "motivo", motivo)
 }
 
+
 // MMU, TLB y Caché
-func TraducirDireccion(pid int, direccionLogica int) (int, int, int, error) { //traducir de DL a DF
+func BuscarNumeroPaginaYOffset (direccionLogica int) (int, int) {
+	tamPagina := globals.ConfigCPU.PageSize
+	numeroPagina := direccionLogica / tamPagina
+	desplazamiento := direccionLogica % tamPagina
+	return numeroPagina, desplazamiento
+}
+
+
+func TraducirDireccion(pid int, DL string) (int, int, int, error) { //traducir de DL a DF
+	direccionLogica, err := strconv.Atoi(DL)
+	if err != nil {
+		fmt.Println("Error al convertir:", err)
+		return -1, -1, -1, fmt.Errorf("error al convertir dirección lógica: %w", err)
+	}
 	tamPagina := globals.ConfigCPU.PageSize
 	numeroPagina := direccionLogica / tamPagina
 	desplazamiento := direccionLogica % tamPagina
@@ -497,24 +546,41 @@ func TraducirDireccion(pid int, direccionLogica int) (int, int, int, error) { //
 	}
 
 	Logger.Info(fmt.Sprintf("PID: %d - OBTENER MARCO - Pagina: %d - Marco: %d", pid, numeroPagina, marco))
+	
 	AgregarATLB(pid, numeroPagina, marco)
+	
 	return marco, desplazamiento, numeroPagina, nil
 }
 
-func CalcularIndices(pagina int) []int {
+func CalcularIndices(pagina int) ([]int, error) {
 	n := globals.ConfigCPU.NumberOfLevels
-	e := globals.ConfigCPU.EntriesPerPage
+	cant_entradas_tabla := globals.ConfigCPU.EntriesPerPage
+	
 	indices := make([]int, n)
-	resto := pagina
-	for i := n - 1; i >= 0; i-- {
-		pot := 1
-		for j := 0; j < n-1-i; j++ {
-			pot *= e
+	for i=0; i < n; i++ {
+		indices[i] = floor(pagina  / cant_entradas_tabla ^ (n - i)) % cant_entradas_tabla
+		if indices[i] > cant_entradas_tabla {
+			return nil, fmt.Errorf("índice calculado fuera de rango: %d (máximo permitido: %d)", indices[i], e)
 		}
-		indices[i] = (resto / pot) % e
 	}
-	return indices
+	return indices, nil
 }
+
+// func CalcularIndices(pagina int) []int {
+// 	n := globals.ConfigCPU.NumberOfLevels
+// 	e := globals.ConfigCPU.EntriesPerPage
+// 	indices := make([]int, n)
+// 	resto := pagina
+// 	for i := n - 1; i >= 0; i-- {
+// 		pot := 1
+// 		for j := 0; j < n-1-i; j++ {
+// 			pot *= e
+// 		}
+// 		indices[i] = (resto / pot) % e
+// 	}
+// 	return indices
+// }
+
 
 func SolicitarMarcoDesdeMemoria(pid int, indices []int) (int, error) {
 	url := fmt.Sprintf("http://%s:%d/obtener-marco", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
@@ -662,19 +728,14 @@ func LeerMemoria(pid int, marco int, offset int) (string, error) {
 	return string(result.Byte), nil
 }
 
-func EscribirEnMemoria(pid int, marco int, offset int, data string) error {
+func EscribirEnMemoria(pid int, marco int, offset int, data byte) error {
 	url := fmt.Sprintf("http://%s:%d/escribir-direccion-fisica", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
-
-	numero, err := strconv.Atoi(data)
-	if err != nil {
-		return fmt.Errorf("error convirtiendo data a int: %w", err)
-	}
 
 	body, err := json.Marshal(map[string]interface{}{
 		"pid":    pid,
 		"marco":  marco,
 		"offset": offset,
-		"byte":   numero,
+		"byte":   data,
 	})
 
 	if err != nil {
@@ -699,27 +760,74 @@ func EscribirEnMemoria(pid int, marco int, offset int, data string) error {
 func PedirPaginaCompleta(pid int, marco int, offset int) ([]byte, error) {
 	url := fmt.Sprintf("http://%s:%d/leer-pagina-completa", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
 
-	body := map[string]interface{}{
+	body, err := json.Marshal(map[string]interface{}{
 		"pid":    pid,
 		"marco":  marco,
 		"offset": offset,
-	}
-
-	body, _ := json.Marshal(map[string]int{"pid": ctx.PID, "pc": ctx.PC})
-	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	})
 	if err != nil {
+		Logger.Error("Error serializando datos para lectura de pagina", "error", err)
 		return nil, err
 	}
 
-	return "", nil
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		Logger.Error("Error enviando POST a Memoria", "url", url, "error", err)
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		Logger.Error("Respuesta de Memoria con error", "status", resp.StatusCode, "body", string(bodyBytes))
+		return nil, fmt.Errorf("error desde Memoria: %s", string(bodyBytes))
+	}
+
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		Logger.Error("Error leyendo cuerpo de respuesta de Memoria", "error", err)
+		return nil, err
+	}
+
+	Logger.Info("PID: <%d> - Accion: <LEER> - Direccion Fisica: <%d %d> - Valor: <%s>", pid, marco, offset, data)
+
+	return data, nil
 }
 
-func EscribirPaginaCompleta(pid int, pagina int, offset int, contenido string) error {
 
+func EscribirPaginaCompleta(pid int, pagina int, offset int, contenido string) error {
+	url := fmt.Sprintf("http://%s:%d/escribir-pagina-completa", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
+
+	body, err := json.Marshal(map[string]interface{}{
+		"pid":    pid,
+		"marco":  marco,
+		"offset": offset,
+		"contenido": contenido,
+	})
+	if err!=nil{
+		Logger.Error("Error serializando datos para escritura de pagina", "error", err)
+		return err
+	}
+
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		Logger.Error("Error enviando POST a Memoria", "url", url, "error", err)
+		return err
+	}
+	defer resp.Body.Close()
+	
+	if  resp.StatusCode!=http.StatusOK {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		Logger.Error("Respuesta de Memoria con error", "status", resp.StatusCode, "body", string(bodyBytes))
+		return fmt.Errorf("error desde Memoria: %s", string(bodyBytes))
+	}
+
+	
+	Logger.Info( "PID: <%d> - Accion: <ESCRIBIR> - Direccion Fisica: <%d %d> - Valor: <%s>", pid, marco, offset, contenido)
 	return nil
 }
 
-func BuscarEnCache(pid int, pagina int, offset io.ByteScanner) (string, bool) {
+func BuscarEnCache(pid int, pagina int, offset ) (string, bool) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 
@@ -730,7 +838,7 @@ func BuscarEnCache(pid int, pagina int, offset io.ByteScanner) (string, bool) {
 			return cache[i].Contenido, true
 		}
 	}
-	Logger.Info(fmt.Sprintf("PID: %d - Cache Miss - Pagina: %d", pid, pagina))
+	Logger.Info(fmt.Sprintf("PID: %d - Cache Miss - Pagina: %d", pid, pagina))Referencia
 	return "", false
 }
 
@@ -739,7 +847,7 @@ func AgregarACache(pid, pagina int, contenido string, modificado bool) {
 	defer cacheMu.Unlock()
 
 	if globals.ConfigCPU.CacheEntries == 0 {
-		Logger.Debug("Caché deshabilitada, no se agrega entrada")
+		Logger.Debug("Cache deshabilitada, no se agrega entrada")
 		return
 	}
 
