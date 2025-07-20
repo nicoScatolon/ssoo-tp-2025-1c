@@ -811,7 +811,6 @@ func (c *ColaPID) EncolarPID(pid int) {
 	c.mutexColaPID.Lock()
 	defer c.mutexColaPID.Unlock()
 	c.pids = append(c.pids, pid)
-	log.Printf("Se encoló PID %d\n", pid)
 }
 
 func (cola *ColaProcesos) BuscarYRemover(pid int) *Proceso { // Funcion para buscar un proceso en especifico segun PID y removerlo
