@@ -109,7 +109,7 @@ var (
 	mutexIO   sync.Mutex
 )
 var (
-	nextPID  = 1
+	nextPID  = 0
 	pidMutex sync.Mutex
 )
 var (
@@ -134,11 +134,11 @@ var IniciarLargoPlazoChan = make(chan struct{})
 var ColasEstados = make(map[int]*ColaProcesos)
 var NotificarLargoPlazo = make(chan struct{}, 5)
 var gestorRespuestas = NuevoGestorRespuestas()
-var Logger *slog.Logger
 var ColaExit = ColaPID{}
 var ColaDumpMemory = ColaPID{}
 var ColaIO = ColaPID{}
 var ColaInitProc = ColaPID{}
+var Logger *slog.Logger
 
 // ---------------Inicializar---------------
 func InitLogger(nivel string) {
@@ -173,13 +173,12 @@ func InitLogger(nivel string) {
 
 func init() {
 	globals.ClientConfig = &globals.Config{}
-
+	InitLogger(globals.ClientConfig.LogLevel)
 	err := connectionUtils.IniciarConfiguracion("configKernel/config.json", globals.ClientConfig)
 	if err != nil {
 		Logger.Error("Error al cargar configuracion: " + err.Error())
 		panic("Abortando por error de configuracion")
 	}
-	InitLogger(globals.ClientConfig.LogLevel)
 }
 
 func ConfigurarLogger() {
@@ -265,15 +264,15 @@ func ProcesoInicial() {
 
 	// Encolar directamente en NEW
 	ColasEstados[ESTADO_NEW].Encolar(primerproceso)
-	Logger.Info(fmt.Sprintf("Proceso inicial <%d> encolado en estado NEW", primerproceso.Pcb.Pid))
+	Logger.Info(fmt.Sprintf("Creación de Proceso: ## (<PID%d>) Se crea el proceso - Estado: NEW", primerproceso.Pcb.Pid))
 
 	// Avisar al planificador que hay un proceso esperando en NEW
 	select {
 	case NotificarLargoPlazo <- struct{}{}:
 		Logger.Debug("Se informó al planificador que hay un proceso nuevo en NEW")
 	default:
-		// Si ya había un planificador bloqueado esperando, no hace falta hacer nada
-		Logger.Debug("No se informó al planificador que hay un proceso nuevo en NEW ya que no era necesario")
+		
+		Logger.Error("No se informó al planificador que hay un proceso nuevo en NEW ya que no era necesario")
 	}
 }
 func CrearProceso(path string, tamanio int) *Proceso {
@@ -684,57 +683,28 @@ func ProcesarResultadoCPU(resultado ResultadoCPU) {
 
 	switch resultado.Motivo {
 	case "Fin de proceso":
-		Logger.Debug("Se detectó motivo para PID %d: Fin de proceso", resultado.Pid)
 		ColaExit.EncolarPID(resultado.Pid)
-		Logger.Info(fmt.Sprintf("## (<PID>) - Solicitó syscall: <EXIT>"))
+		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicitó syscall: <IO>"),resultado.Pid)
 		EXIT()
 		//Deberiamos infomar a CPU que se ejecuto la syscall o el proceso finalizo
 	case "Interrupcion":
-		Logger.Debug("Se detectó motivo para PID %d: Interrupcion", resultado.Pid)
 		ColaIO.EncolarPID(resultado.Pid)
+		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicitó syscall: <IO>"),resultado.Pid)
 		IO(resultado.Argumento1, resultado.Argumento2)
 	case "Dump memory":
-		Logger.Debug("Se detecto motivo para PID%d: Dump memory", resultado.Pid)
 		ColaDumpMemory.EncolarPID(resultado.Pid)
+		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicitó syscall: <DUMP_MEMORY>"),resultado.Pid)
 		DUMP_MEMORY()
 		//Deberiamos infomar a CPU que se ejecuto la syscall o el proceso finalizo
 	case "Iniciar proceso":
-		Logger.Debug("Se detecto motivo para PID%d: Iniciar proceso", resultado.Pid)
 		ColaInitProc.EncolarPID(resultado.Pid)
 		INIT_PROC(resultado.Argumento1, resultado.Argumento2)
+		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicitó syscall: <INIT_PROC>"),resultado.Pid)
 	case "Replanificacion":
 		Logger.Debug("Se detectó motivo para PID %d: Replanificacion", resultado.Pid)
 		// Implementar más adelante
 	default:
 		Logger.Warn("Motivo desconocido para PID %d: %s", resultado.Pid, resultado.Motivo)
-	}
-}
-
-func MoverABlocked(proceso *Proceso) {
-	pid := proceso.Pcb.Pid
-	_ = ColasEstados[ESTADO_EXECUTE].BuscarYRemover(pid)
-	// Actualizamos las métricas de EXECUTE
-	duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
-	ActualizarMetricas(&proceso.Pcb, ESTADO_EXECUTE, int(duracion.Milliseconds()))
-
-	// Actualizamos su tiempo de entrada en BLOCKED
-	proceso.Pcb.TiempoEntradaEstado = time.Now()
-
-	// Encolar en BLOCKED
-	ColasEstados[ESTADO_BLOCKED].Encolar(proceso)
-
-	Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado EXECUTE al estado BLOCKED", proceso.Pcb.Pid))
-
-	// Liberar CPU
-	Logger.Debug(fmt.Sprintf("Liberando CPU asociada al proceso (<PID:%d>)", pid))
-	LiberarCPUConPID(pid)
-
-	// Disparar timer de posible suspensión
-	select {
-	case ProcesoABlocked <- pid:
-		Logger.Debug("Se disparó timer de posible suspensión")
-	default:
-		Logger.Warn("No se disparó timer de posible suspensión")
 	}
 }
 
@@ -786,9 +756,9 @@ func PlanificarMedianoPlazo() {
 							Logger.Error(fmt.Sprintf("PID %d: no encontrado en SUSP_BLOCKED pese a des-suspensión aceptada", pid))
 						}
 					} else {
-						Logger.Warn(fmt.Sprintf("PID %d: Memoria no autorizó des-suspender. Reintentará más tarde", pid))
+						Logger.Warn(fmt.Sprintf("PID %d: Memoria no autorizó des-suspender. Reintentara más tarde", pid))
 						go func(pidReintentar int) {
-							time.Sleep(100 * time.Millisecond)
+							time.Sleep(3000 * time.Millisecond)
 							FinDeIO <- pidReintentar
 						}(pid)
 					}
@@ -979,14 +949,14 @@ func ObtenerProcesoEnEjecucionConMayorEstimacion() *Proceso { // Esta función r
 func InicializarProcesoMemoria(handshake *Proceso) bool {
 	body, err := json.Marshal(handshake)
 	if err != nil {
-		log.Printf("error codificando handshake: %s", err.Error())
+		Logger.Error(fmt.Sprintf("error codificando handshake: %s", err.Error()))
 		return false
 	}
 
 	url := fmt.Sprintf("http://%s:%d/inicializar-proceso", globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		log.Printf("error enviando handshake a ip:%s puerto:%d -> %s", globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory, err.Error())
+		Logger.Error(fmt.Sprintf("error enviando handshake a ip:%s puerto:%d -> %s", globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory, err.Error()))
 		return false
 	}
 	defer resp.Body.Close()
@@ -1003,14 +973,14 @@ func InicializarProcesoMemoria(handshake *Proceso) bool {
 func RealizarDumpMemory(pid int) bool {
 	body, err := json.Marshal(pid)
 	if err != nil {
-		log.Printf("error codificando handshake: %s", err.Error())
+		Logger.Error(fmt.Sprintf("error codificando handshake: %s", err.Error()))
 		return false
 	}
 
 	url := fmt.Sprintf("http://%s:%d/realizar-dump", globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		log.Printf("Error enviando handshake a ip:%s puerto:%d -> %s", globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory, err.Error())
+		Logger.Error(fmt.Sprintf("Error enviando handshake a ip:%s puerto:%d -> %s", globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory, err.Error()))
 		return false
 	}
 	defer resp.Body.Close()
@@ -1021,6 +991,7 @@ func RealizarDumpMemory(pid int) bool {
 	}
 
 	Logger.Debug(fmt.Sprintf("Respuesta del servidor: %s", resp.Status))
+	<-FinDump select{struct}{}
 	// Aca deberiamos poner una señal para el canal de Mediano plazo? Para que lo mueva a READY
 	return true
 }
@@ -1151,7 +1122,7 @@ func AgregarABloqueados(procesoio *ProcesoIo) {
 }
 
 // ------------------HTTP IO------------------
-func RecibirFinIO(w http.ResponseWriter, r *http.Request) bool {
+func RespuestaIO(w http.ResponseWriter, r *http.Request) {
 	var data struct {
 		Pid         int    `json:"pid"`
 		Dispositivo string `json:"dispositivo"`
@@ -1217,11 +1188,10 @@ func RecibirHandshakeIo(w http.ResponseWriter, r *http.Request) {
 
 	var handshake HandshakeIo
 	if err := json.NewDecoder(r.Body).Decode(&handshake); err != nil {
-		log.Printf("Error al decodificar handshake: %s", err)
+		Logger.Error(fmt.Sprintf("Error al decodificar handshake: %s", err))
 	}
 
-	log.Printf("Dispositivo recibido:\nNombre: %s\nIP: %s\nPuerto: %d\n", handshake.Nombre, handshake.IP, handshake.Puerto)
-
+	Logger.Debug(fmt.Sprintf("Dispositivo recibido:\nNombre: %s\nIP: %s\nPuerto: %d\n", handshake.Nombre, handshake.IP, handshake.Puerto))
 	RegistrarModulo(handshake.Nombre, handshake.IP, handshake.Puerto)
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("Handshake OK"))
@@ -1307,9 +1277,21 @@ func EnviarADispatch(cpu *CPU, pid int, pc int) {
 	defer resp.Body.Close()
 	Logger.Debug(fmt.Sprintf("Proceso %d enviado a CPU %s\n", pid, cpu.ID))
 }
-
+func CheckInterrut(cpu *CPU, pid int) {
+	body, _ := json.Marshal(map[string]int{
+		"pid": pid,
+	})
+	url := fmt.Sprintf("http://%s:%d/check-interrupt", cpu.IP, cpu.Puerto)
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
+	if err != nil {
+		Logger.Error(fmt.Sprintf("Error al interrupcion del proceso a CPU %s: %s\n", cpu.ID, err))
+		return
+	}
+	defer resp.Body.Close()
+	Logger.Debug(fmt.Sprintf("Interrupcion para el proceso %d enviado a CPU %s\n", pid, cpu.ID))
+}
 // ---------------Gestionar CPU---------------
-func RegistrarCPU(id, ip string, puerto int) {
+func RegistrarCPU(id string , ip string, puerto int) {
 	cpuMutex.Lock()
 	defer cpuMutex.Unlock()
 	cpusConectadas[id] = &CPU{ID: id, IP: ip, Puerto: puerto, Ocupada: false, PIDActual: -1}
@@ -1397,13 +1379,11 @@ func INIT_PROC(archivo_pseudocodigo string, tamanio int) {
 			}
 		}
 	} else {
-		ColasEstados[ESTADO_NEW].mutex.Lock()
 		ColasEstados[ESTADO_NEW].Encolar(nuevoProceso)
-		select { // Avisar que hay un nuevo proceso en NEW para PMCP
-		case NuevoProcesoEnNew <- struct{}{}:
+		select { 
+		case NotificarLargoPlazo <- struct{}{}:
 		default:
 		}
-		ColasEstados[ESTADO_NEW].mutex.Unlock()
 	}
 }
 func EXIT() {
@@ -1576,9 +1556,13 @@ func IniciarServidor() {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/handshake_cpu", RecibirHandshakeCPU)
-	mux.HandleFunc("/devolucion_cpu", HandlerDeRespuestaCPU)
-	mux.HandleFunc("/io/finalizado", RecibirFinIO)
+	// IO
+	mux.HandleFunc("/registrar-io",RecibirHandshakeIo)
+	mux.HandleFunc("/respuesta-io", RespuestaIO)
+	// CPU
+	mux.HandleFunc("/handshake-cpu", RecibirHandshakeCPU)
+	mux.HandleFunc("/resultado-cpu", HandlerDeRespuestaCPU)
+
 
 	Logger.Debug("Kernel iniciado")
 
