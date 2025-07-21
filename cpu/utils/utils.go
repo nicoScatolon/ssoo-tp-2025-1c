@@ -301,14 +301,15 @@ func EjecutarInstruccion(instr []string, ctx *ContextoEjecucion) {
 		ctx.PC++
 
 	case "requiere_traduccion":
+		var marco int
 		pagina, offset, err := BuscarNumeroPaginaYOffset(instr[1])
 		// marco, offset, pagina, err := TraducirDireccion(ctx.PID, instr[1]) //pasa el pid y la DL
-		// if err != nil {
-		// 	Logger.Error("Error en traducción MMU", "error", err)
-		// 	return
-		// }
+		if err != nil {
+			Logger.Error("Error en la obtencion del vector pagina ", "error", err)
+			return
+		}
 
-		var contenido byte
+		var contenido []byte
 		if instr[0] == "READ" {
 			if globals.ConfigCPU.CacheEntries > 0 {
 				if val, hit := BuscarEnCache(ctx.PID, pagina, offset); hit {
@@ -316,25 +317,34 @@ func EjecutarInstruccion(instr []string, ctx *ContextoEjecucion) {
 				} else {
 					marco, offset, pagina, err := TraducirDireccion(ctx.PID, pagina, offset) //pasa el pid y la DL
 					if err != nil {
-						Logger.Error("Error en traducción MMU", "error", err)
+						Logger.Error("Error en traducción MMU ", "error", err)
 						return
 					}
 
 					contenido, err := PedirPaginaCompleta(ctx.PID, marco, offset) 
 
 					if err != nil {
-						Logger.Error("Error leyendo memoria", "error", err)
+						Logger.Error("Error leyendo memoria ", "error", err)
 						return
 					}
 					AgregarACache(ctx.PID, pagina, contenido, false)
 				}
 			} else {
-				for offset; offset < len(instr[2]); offset++ {
-					contenido, err = LeerMemoria(ctx.PID, marco, offset) //lee un byte de memoria
+				marco, offset, _, err := TraducirDireccion(ctx.PID, pagina, offset) //pasa el pid y la DL
+				if err != nil {
+						Logger.Error("Error en traducción MMU ", "error", err)
+						return
+				}
+				for i := 0; i < len(instr[2]); i++ {
+					
+					byteDeContenido, err := LeerMemoria(ctx.PID, marco, offset) //lee un byte de memoria
 					if err != nil {
 						Logger.Error("Error escribiendo en memoria", "offset", offset, "error", err)
 						return
 					}
+					contenido = append(contenido, byteDeContenido)
+					offset++
+					
 				}
 				if err != nil {
 					Logger.Error("Error leyendo memoria", "error", err)
@@ -343,21 +353,28 @@ func EjecutarInstruccion(instr []string, ctx *ContextoEjecucion) {
 			}
 
 			Logger.Info(fmt.Sprintf("PID: %d - Acción: LEER - Dirección Física: %d %d - Valor: %s", ctx.PID, marco, offset, contenido))
-			fmt.Printf("PID %d: Resultado de READ: %s\n", ctx.PID, contenido)
+			fmt.Printf("PID %d: Resultado de READ: %s\n", ctx.PID, string(contenido))
 			ctx.PC++
 
 		} else if instr[0] == "WRITE" {
 			if globals.ConfigCPU.CacheEntries > 0 {
-				AgregarACache(ctx.PID, pagina, instr[2], true)
+				datos := instr[2]
+				AgregarACache(ctx.PID, pagina, []byte(datos), true)
 			} else {
-				var i = 0
-				for offset; offset < len(instr[2]); offset++ {
+				marco, offset, _, err := TraducirDireccion(ctx.PID, pagina, offset) //pasa el pid y la DL
+				if err != nil {
+					Logger.Error("Error en traducción MMU", "error", err)
+					return
+				}
+			
+			
+				for i := 0; i < len(instr[2]); i++ {
 					err := EscribirEnMemoria(ctx.PID, marco, offset, instr[2][i])
-					i++
 					if err != nil {
-						Logger.Error("Error escribiendo en memoria", "offset", offset, "error", err)
+						Logger.Error("Error al escribir en memoria", "offset", offset, "error", err)
 						return
 					}
+					offset++
 				}
 			}
 			Logger.Info(fmt.Sprintf("PID: %d - Acción: ESCRIBIR - Dirección Física: %d %d - Valor: %s", ctx.PID, marco, offset, instr[1]))
@@ -583,23 +600,6 @@ func potenciaEnteros(base int, exp int) int {
 	return result
 }
 
-
-// func CalcularIndices(pagina int) []int {
-// 	n := globals.ConfigCPU.NumberOfLevels
-// 	e := globals.ConfigCPU.EntriesPerPage
-// 	indices := make([]int, n)
-// 	resto := pagina
-// 	for i := n - 1; i >= 0; i-- {
-// 		pot := 1
-// 		for j := 0; j < n-1-i; j++ {
-// 			pot *= e
-// 		}
-// 		indices[i] = (resto / pot) % e
-// 	}
-// 	return indices
-// }
-
-
 func SolicitarMarcoDesdeMemoria(pid int, indices []int) (int, error) {
 	url := fmt.Sprintf("http://%s:%d/obtener-marco", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
 
@@ -695,7 +695,7 @@ func LimpiarTLBPorPID(pid int) {
 	tlb = nuevaTLB
 }
 
-func LeerMemoria(pid int, marco int, offset int) (string, error) {
+func LeerMemoria(pid int, marco int, offset int) (byte, error) {
 	url := fmt.Sprintf("http://%s:%d/leer-direccion-fisica", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
 
 	// Armar el request
@@ -709,14 +709,14 @@ func LeerMemoria(pid int, marco int, offset int) (string, error) {
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
 		Logger.Error("Error enviando POST a Memoria", "url", url, "error", err)
-		return "", err
+		return 0, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
 		Logger.Error("Respuesta de Memoria con error", "status", resp.StatusCode, "body", string(bodyBytes))
-		return "", fmt.Errorf("error desde Memoria: %s", string(bodyBytes))
+		return 0, fmt.Errorf("error desde Memoria: %s", string(bodyBytes))
 	}
 
 	// Estructura con todos los datos esperados
@@ -730,7 +730,7 @@ func LeerMemoria(pid int, marco int, offset int) (string, error) {
 	// Decodificar
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		Logger.Error("Error decodificando respuesta JSON", "error", err)
-		return "", err
+		return 0, err
 	}
 
 	// Validar que la respuesta coincida con lo pedido
@@ -740,10 +740,10 @@ func LeerMemoria(pid int, marco int, offset int) (string, error) {
 			"esperado_marco", marco, "recibido_marco", result.Marco,
 			"esperado_offset", offset, "recibido_offset", result.Offset,
 		)
-		return "", fmt.Errorf("datos de respuesta no coinciden con lo solicitado")
+		return 0, fmt.Errorf("datos de respuesta no coinciden con lo solicitado")
 	}
 
-	return string(result.Byte), nil
+	return byte(result.Byte), nil
 }
 
 func EscribirEnMemoria(pid int, marco int, offset int, data byte) error {
@@ -845,7 +845,7 @@ func EscribirPaginaCompleta(pid int, marco int, offset int, contenido []byte) er
 	return nil
 }
 
-func BuscarEnCache(pid int, pagina int, offset int) (byte, bool) {
+func BuscarEnCache(pid int, pagina int, offset int) ([]byte, bool) {
 	cacheMu.Lock()
 	defer cacheMu.Unlock()
 
@@ -927,3 +927,96 @@ func LimpiarCachePorPID(pid int) {
 	}
 	cache = nuevaCache
 }
+
+
+
+/* 
+type ClaveTLB struct {
+	PID    int
+	Pagina int
+}
+
+var tlb = make(map[ClaveTLB]*EntradaTLB)
+
+func AgregarATLB(pid int, pagina int, marco int) {
+	tlbMu.Lock()
+	defer tlbMu.Unlock()
+
+	if globals.ConfigCPU.TLBEntries == 0 {
+		Logger.Debug("TLB deshabilitada, no se agrega entrada")
+		return
+	}
+
+	clave := ClaveTLB{PID: pid, Pagina: pagina}
+	nuevaEntrada := &EntradaTLB{
+		PID:       pid,
+		Pagina:    pagina,
+		Marco:     marco,
+		Timestamp: time.Now(),
+	}
+
+	// Si la entrada ya existe, actualizá directamente
+	if _, existe := tlb[clave]; existe {
+		tlb[clave] = nuevaEntrada
+		Logger.Debug("TLB actualizada", "pid", pid, "pagina", pagina)
+		return
+	}
+
+	// Si hay espacio libre
+	if len(tlb) < globals.ConfigCPU.TLBEntries {
+		tlb[clave] = nuevaEntrada
+		Logger.Info("TLB agregada", "pid", pid, "pagina", pagina, "marco", marco)
+		return
+	}
+
+	// Reemplazo por algoritmo
+	switch globals.ConfigCPU.TLBReplacement {
+	case "LRU":
+		var victimaClave ClaveTLB
+		var minTime time.Time
+		primero := true
+		for k, e := range tlb {
+			if primero || e.Timestamp.Before(minTime) {
+				minTime = e.Timestamp
+				victimaClave = k
+				primero = false
+			}
+		}
+		delete(tlb, victimaClave)
+		tlb[clave] = nuevaEntrada
+		Logger.Info("TLB reemplazada (LRU)", "pid", pid, "pagina", pagina)
+
+	case "FIFO":
+		var victimaClave ClaveTLB
+		var minTime time.Time
+		primero := true
+		for k, e := range tlb {
+			if primero || e.Timestamp.Before(minTime) {
+				minTime = e.Timestamp
+				victimaClave = k
+				primero = false
+			}
+		}
+		delete(tlb, victimaClave)
+		tlb[clave] = nuevaEntrada
+		Logger.Info("TLB reemplazada (FIFO)", "pid", pid, "pagina", pagina)
+
+	default:
+		Logger.Warn("Algoritmo de reemplazo de TLB desconocido", "algoritmo", globals.ConfigCPU.TLBReplacement)
+	}
+}
+
+func LimpiarTLBPorPID(pid int) {
+	tlbMu.Lock()
+	defer tlbMu.Unlock()
+
+	for k := range tlb {
+		if k.PID == pid {
+			delete(tlb, k)
+		}
+	}
+
+	Logger.Debug("TLB limpiada para PID", "pid", pid)
+}
+
+*/
