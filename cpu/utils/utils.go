@@ -55,7 +55,6 @@ type EntradaCache struct {
 	Contenido  []byte
 	Modificado bool
 	Uso bool // Bit de uso para el algoritmo de reemplazo
-	// puntero  bool // True si es la ultima posicion del puntero
 }
 
 type PeticionMarco struct {
@@ -97,7 +96,6 @@ func IniciarConfiguracionCPU(identificadorCPU string) {
 		Logger.Error("Error al decodificar el archivo de configuración", "error", err)
 		panic(err)
 	}
-
 
 	globals.IdCPU = identificadorCPU
 }
@@ -177,7 +175,7 @@ func ConfigurarLogger(identificador string) {
 	})
 
 	Logger = slog.New(handler)
-	Logger.Info("Logger iniciado correctamente", "cpu_id", identificador)
+	Logger.Debug("Logger iniciado correctamente", "cpu_id", identificador)
 }
 
 // ======================
@@ -202,7 +200,7 @@ func HandleInterrupt(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&datos); err != nil {
-		http.Error(w, "Error decodificando interrupción", http.StatusBadRequest)
+		http.Error(w, "Error decodificando interrupcion", http.StatusBadRequest)
 		return
 	}
 
@@ -215,11 +213,13 @@ func HandleInterrupt(w http.ResponseWriter, r *http.Request) {
 	// enviar interrupción
 	select {
 	case canal <- struct{}{}:
-		Logger.Debug("Señal de interrupción enviada", "pid", datos.PID)
+		Logger.Debug("Señal de interrupcion enviada", "pid", datos.PID)
 	default:
 		// Si ya había una interrupción pendiente, no hacemos nada
 	}
 	interrupcionesMu.Unlock()
+
+	Logger.Info("## Llega interrupcion al puerto Interrupt")
 
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("Interrupción recibida"))
@@ -287,7 +287,7 @@ func ObtenerInstruccion(ctx ContextoEjecucion) ([]string, error) {
 	LimpiarCache()
 	var instruccion string
 	json.NewDecoder(resp.Body).Decode(&instruccion)
-	Logger.Info(fmt.Sprintf("## PID: %d - FETCH - Program Counter: %d", ctx.PID, ctx.PC))
+	Logger.Info(fmt.Sprintf("## PID: %d - FETCH - Program Counter: %d", ctx.PID, ctx.PC))	
 	Logger.Debug("Instrucción obtenida", "instruccion", instruccion)
 
 	return strings.Fields(instruccion), nil
@@ -295,8 +295,10 @@ func ObtenerInstruccion(ctx ContextoEjecucion) ([]string, error) {
 
 // Execute
 func EjecutarInstruccion(instr []string, ctx *ContextoEjecucion) {
-	switch DecodificarInstruccion(instr[0]) {
+	decode := DecodificarInstruccion(instr[0])
+	Logger.Info(fmt.Sprintf("## PID: %d - Ejecutando: %s - %v", ctx.PID, instr[0], instr[1:]))
 
+	switch decode {
 	case "noop":
 		time.Sleep(100 * time.Millisecond)
 		ctx.PC++
@@ -423,8 +425,6 @@ func DecodificarInstruccion(instr string) string {
 }
 
 // CheckInterrupt
-
-
 func VerificarInterrupcion(pid int) bool {
 	interrupcionesMu.Lock()
 	canal, ok := interrupciones[pid]
@@ -555,6 +555,7 @@ func TraducirDireccion(pid int, numeroPagina int, desplazamiento int) (int, int,
 	}
 
 	// TLB Miss → pedir a Memoria
+	Logger.Info(fmt.Sprintf("PID: %d - Cache Miss - Pagina: %d", pid, numeroPagina))
 	indices, err := CalcularIndices(numeroPagina)
 	marco, err := SolicitarMarcoDesdeMemoria(pid, indices)
 	if err != nil {
@@ -863,56 +864,79 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool) error
 		return nil
 	}
 
-	nuevaEntrada := &EntradaCache{
-		Contenido:  contenido,
-		Modificado: modificado,
-		Uso:        true,
-	}
 	if len(contenido) > globals.ConfigCPU.PageSize {
 		Logger.Error("Contenido de la página excede el tamaño máximo permitido", "tamaño", len(contenido), "máximo", globals.ConfigCPU.PageSize)
 		return fmt.Errorf("contenido de la página excede el tamaño máximo permitido: %d bytes", globals.ConfigCPU.PageSize)
 	}
 
+	nuevaEntrada := &EntradaCache{
+		Contenido:  contenido,
+		Modificado: modificado,
+		Uso:        true,
+	}
+
 	if len(cache) < globals.ConfigCPU.CacheEntries {
 		cache[pagina] = nuevaEntrada
 		ordenCache = append(ordenCache, pagina)
-		return nil
-	}
-
-	// Hay que reemplazar una página
-	switch globals.ConfigCPU.CacheReplacement {
-	case "CLOCK":
-		for {
-			idx := punteroClock % len(ordenCache)
-			pag := ordenCache[idx]
-			entrada := cache[pag]
-
-			if entrada.Uso {
-				entrada.Uso = false
-			} else {
-				// Si está modificada hay que escribirla en memoria
-				if entrada.Modificado {
-					marco, _, err := TraducirDireccion(pid, pag, 0) // Asegurarse de que la página esté en memoria
-					if err != nil {
-							return fmt.Errorf("error traduciendo dirección: %w", err)
-					}
-					err = EscribirPaginaCompleta(pid, marco, 0, entrada.Contenido)
-					if err != nil {
-						return fmt.Errorf("error escribiendo página modificada a memoria: %w", err)
-					}
-				}
-				// Reemplazar la página
-				delete(cache, pag)
-				ordenCache[idx] = pagina
-				cache[pagina] = nuevaEntrada
-				punteroClock = (idx + 1) % len(ordenCache)
-				return nil
+	} else {
+		// Hay que reemplazar una página
+		switch globals.ConfigCPU.CacheReplacement {
+		case "CLOCK":
+			err := AlgoritmoClock(pid, pagina, nuevaEntrada)
+			if err != nil {
+				return err
 			}
 
-			punteroClock = (idx + 1) % len(ordenCache)
-		}
+		case "CLOCK-M":
+			err := AlgoritmoClockModificado(pid, pagina, nuevaEntrada)
+			if err != nil {
+				return err
+			}
 
-	case "CLOCK-M":
+		default:
+			Logger.Warn("Algoritmo de reemplazo de cache desconocido", "algoritmo", globals.ConfigCPU.CacheReplacement)
+			return fmt.Errorf("algoritmo de reemplazo de cache desconocido: %s", globals.ConfigCPU.CacheReplacement)
+		}
+	}
+
+	time.Sleep(time.Duration(globals.ConfigCPU.CacheDelay) * time.Millisecond)
+
+	Logger.Info(fmt.Sprintf("PID: %d - Cache Add - Pagina: %d", pid, pagina))
+
+	return nil
+}
+
+func AlgoritmoClock(pid int, pagina int, nuevaEntrada *EntradaCache) error {
+	for {
+		idx := punteroClock % len(ordenCache)
+		pag := ordenCache[idx]
+		entrada := cache[pag]
+
+		if entrada.Uso {
+			entrada.Uso = false
+		} else {
+			// Si está modificada hay que escribirla en memoria
+			if entrada.Modificado {
+				marco, _, err := TraducirDireccion(pid, pag, 0) // Asegurarse de que la página esté en memoria
+				if err != nil {
+						return fmt.Errorf("error traduciendo direccion: %w", err)
+				}
+				err = EscribirPaginaCompleta(pid, marco, 0, entrada.Contenido)
+				if err != nil {
+					return fmt.Errorf("error escribiendo pagina modificada a memoria: %w", err)
+				}
+				Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Pagina: %d - Frame: %d", pid, pag, marco))
+			}
+			// Reemplazar la página
+			ReemplazarPagina(idx, pag, pagina, nuevaEntrada)
+			return nil
+		}
+		punteroClock = (idx + 1) % len(ordenCache)
+	}
+}
+
+func AlgoritmoClockModificado(pid int, pagina int, nuevaEntrada *EntradaCache) error {
+	for {
 		for paso := 1; paso <= 2; paso++ {
 			for i := 0; i < len(ordenCache); i++ {
 				idx := (punteroClock + i) % len(ordenCache)
@@ -921,12 +945,10 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool) error
 
 				if paso == 1 && !entrada.Uso && !entrada.Modificado {
 					// 0 0
-					delete(cache, pag)
-					ordenCache[idx] = pagina
-					cache[pagina] = nuevaEntrada
-					punteroClock = (idx + 1) % len(ordenCache)
+					ReemplazarPagina(idx, pag, pagina, nuevaEntrada)
 					return nil
-				} else if paso == 2 {
+				}
+				if paso == 2 {
 					if !entrada.Uso && entrada.Modificado {
 						// 0 1
 						marco, _, err := TraducirDireccion(pid, pag, 0) // Asegurarse de que la página esté en memoria
@@ -937,28 +959,28 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool) error
 						if err != nil {
 							return fmt.Errorf("error escribiendo página modificada a memoria: %w", err)
 						}
-						delete(cache, pag)
-						ordenCache[idx] = pagina
-						cache[pagina] = nuevaEntrada
-						punteroClock = (idx + 1) % len(ordenCache)
+						ReemplazarPagina(idx, pag, pagina, nuevaEntrada)
+						Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Pagina: %d - Frame: %d", pid, pag, marco))
 						return nil
-					} else if entrada.Uso && entrada.Modificado {
+
+					} 
+					if entrada.Uso && entrada.Modificado {
 						// 1 1 → poner Uso = false, pero no reemplazar aún
 						entrada.Uso = false
 					}
 				}
 			}
-			// Al final del paso 2, si no reemplazaste, volvés al paso 1
-			if paso == 2 {
-				punteroClock = (punteroClock + 1) % len(ordenCache)
-			}
 		}
-
-	default:
-		Logger.Warn("Algoritmo de reemplazo de cache desconocido", "algoritmo", globals.ConfigCPU.CacheReplacement)
+		punteroClock = (punteroClock + 1) % len(ordenCache)
+		Logger.Debug(fmt.Sprintf("PID: %d - Clock Modificado - Avanzando puntero a: %d", pid, punteroClock))
 	}
+}
 
-	return nil
+func ReemplazarPagina(idx int, viejaPagina, nuevaPagina int, nuevaEntrada *EntradaCache) {
+	delete(cache, viejaPagina)
+	ordenCache[idx] = nuevaPagina
+	cache[nuevaPagina] = nuevaEntrada
+	punteroClock = (idx + 1) % len(ordenCache)
 }
 
 func LimpiarCache() {
@@ -966,4 +988,3 @@ func LimpiarCache() {
 	cache = make(map[int]*EntradaCache)
 	cacheMu.Unlock()
 }
-
