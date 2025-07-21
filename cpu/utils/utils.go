@@ -3,9 +3,9 @@ package utils
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
+	// "errors"
 	"fmt"
-	"image/color/palette"
+	// "image/color/palette"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"math"
+	// "math"
 
 	"github.com/sisoputnfrba/tp-golang/cpu/globals"
 )
@@ -47,7 +47,7 @@ var cacheMu sync.Mutex
 var punteroClock int
 
 type EntradaTLB struct {
-	PID       int
+	// PID       int
 	Pagina    int
 	Marco     int
 	Timestamp time.Time
@@ -438,16 +438,6 @@ func VerificarInterrupcion(pid int) bool {
 	}
 }
 
-// funcion a borrar
-// func EnviarInterrupcionAlKernel(ctx ContextoEjecucion) {
-// 	url := fmt.Sprintf("http://%s:%d/interrupt", config.IPKernel, config.PuertoKernel)
-// 	body, _ := json.Marshal(map[string]int{
-// 		"pid": ctx.PID,
-// 		"pc":  ctx.PC,
-// 	})
-// 	http.Post(url, "application/json", bytes.NewBuffer(body))
-// 	Logger.Info("## Llega interrupción al puerto Interrupt")
-// }
 
 // Syscall al Kernel
 
@@ -548,16 +538,18 @@ func BuscarNumeroPaginaYOffset (dirLogica string) (int, int, error) {
 
 func TraducirDireccion(pid int, numeroPagina int, desplazamiento int) (int, int, int, error) { //traducir de DL a DF
 	// Intentar TLB
-	tlbMu.Lock()
-	for i, entrada := range tlb {
-		if entrada.PID == pid && entrada.Pagina == numeroPagina {
-			tlb[i].Timestamp = time.Now()
-			tlbMu.Unlock()
-			Logger.Info(fmt.Sprintf("PID: %d - TLB HIT - Pagina: %d", pid, numeroPagina))
-			return entrada.Marco, desplazamiento, numeroPagina, nil
+	if globals.ConfigCPU.TLBEntries > 0 {
+		tlbMu.Lock()
+		for i, entrada := range tlb {
+			if entrada.PID == pid && entrada.Pagina == numeroPagina {
+				tlb[i].Timestamp = time.Now()
+				tlbMu.Unlock()
+				Logger.Info(fmt.Sprintf("PID: %d - TLB HIT - Pagina: %d", pid, numeroPagina))
+				return entrada.Marco, desplazamiento, numeroPagina, nil
+			}
 		}
+		tlbMu.Unlock()
 	}
-	tlbMu.Unlock()
 
 	// TLB Miss → pedir a Memoria
 	indices, err := CalcularIndices(numeroPagina)
@@ -568,8 +560,9 @@ func TraducirDireccion(pid int, numeroPagina int, desplazamiento int) (int, int,
 
 	Logger.Info(fmt.Sprintf("PID: %d - OBTENER MARCO - Pagina: %d - Marco: %d", pid, numeroPagina, marco))
 	
+	if globals.ConfigCPU.TLBEntries > 0{
 	AgregarATLB(pid, numeroPagina, marco)
-	
+	}
 	return marco, desplazamiento, numeroPagina, nil
 }
 
@@ -579,20 +572,13 @@ func CalcularIndices(pagina int) ([]int, error) {
 	
 	indices := make([]int, numLevel)
 	for i := 0; i < numLevel; i++ {
-		
-		divisor := potenciaEnteros(cant_entradas_tabla, n-i)
-		entrada := (pagina / divisor) % cant_entradas_tabla
+		indices[i] = (pagina / potenciaEnterosPos(cant_entradas_tabla, numLevel-i)) % cant_entradas_tabla
 
-		if entrada < 0 || entrada >= cant_entradas_tabla {
-
-			return nil, fmt.Errorf("índice calculado fuera de rango: %d (nivel: %d)", entrada, i)
-		}
-		indices[i] = entrada
 	}
 	return indices, nil
 }
 
-func potenciaEnteros(base int, exp int) int {
+func potenciaEnterosPos(base int, exp int) int {
 	result := 1
 	for i := 0; i < exp; i++ {
 		result *= base
@@ -653,14 +639,14 @@ func AgregarATLB(pid int, pagina int, marco int) {
 	}
 
 	nuevaEntrada := EntradaTLB{
-		PID:       pid,
+		// PID:       pid,
 		Pagina:    pagina,
 		Marco:     marco,
 		Timestamp: time.Now(),
 	}
 
 	if len(tlb) < globals.ConfigCPU.TLBEntries {
-		tlb = append(tlb, nuevaEntrada)
+		tlb[pagina] = &nuevaEntrada
 		return
 	}
 
@@ -674,9 +660,9 @@ func AgregarATLB(pid int, pagina int, marco int) {
 				idxVieja = i
 			}
 		}
-		tlb[idxVieja] = nuevaEntrada
+		tlb[idxVieja] = &nuevaEntrada
 	case "FIFO":
-		tlb = append(tlb[1:], nuevaEntrada)
+		tlb[1:] = &nuevaEntrada
 	default:
 		Logger.Warn("Algoritmo de reemplazo de TLB desconocido", "algoritmo", globals.ConfigCPU.TLBReplacement)
 	}
@@ -857,7 +843,7 @@ func BuscarEnCache(pid int, pagina int, offset int) ([]byte, bool) {
 		}
 	}
 	Logger.Info(fmt.Sprintf("PID: %d - Cache Miss - Pagina: %d", pid, pagina))
-	return 0, false
+	return nil, false
 }
 
 func AgregarACache(pid int, pagina int, contenido []byte, modificado bool) {
