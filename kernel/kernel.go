@@ -9,7 +9,7 @@ import (
 	//"os"
 	"github.com/sisoputnfrba/tp-golang/kernel/globals"
 	"github.com/sisoputnfrba/tp-golang/kernel/utils"
-	connectionUtils "github.com/sisoputnfrba/tp-golang/utils/conexiones"
+	connectionUtils "github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
 func main() {
@@ -22,6 +22,14 @@ func main() {
 	}
 
 	utils.ConfigurarLogger()
+	utils.InitColas()
 	utils.IniciarServidor()
 
+	go utils.InicializarLargoPlazo()
+	go utils.InicializarCortoPlazo()
+
+	utils.INIT_PROC("Pepe", 100)
+
+	//utils.ProcesoInicial()
+	select {}
 }
