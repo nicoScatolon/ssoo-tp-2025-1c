@@ -65,11 +65,11 @@ type AvisoFinIO struct {
 	Nombre string `json:"nombre"` // nombre del IO
 }
 type DispositivoIO struct {
-	Nombre         string
-	IP             string
-	PIDActual      int
-	Puerto         int
-	Ocupado        bool
+	Nombre    string
+	IP        string
+	PIDActual int
+	Puerto    int
+	Ocupado   bool
 }
 type ProcesoIo struct {
 	NombreIO string `json:"nombreio"`
@@ -102,7 +102,7 @@ type ResultadoCPU struct {
 	Argumento1 string `json:"argumento1"`
 	Argumento2 int    `json:"argumento2"`
 }
-type Mensaje struct {
+type MensajeIO struct {
 	Pid         int    `json:"pid"`
 	Dispositivo string `json:"dispositivo"`
 	FinIo       bool   `json:"finio"`
@@ -129,8 +129,7 @@ var (
 var (
 	ProcesoABlocked = make(chan int) // PID de procesos que pasan a BLOCKED
 	FinDeIO         = make(chan int) // PID de procesos que finalizan IO
-	IODisponible    = make(chan string)
-	Motivo          = make(chan ResultadoIO)
+	IODisponible    = make(chan MensajeIO)
 )
 var FinDump = make(chan int)
 
@@ -146,7 +145,6 @@ var ColaIO = ColaPID{}
 var Logger *slog.Logger
 var ColaBloqueados []*ProcesoIo
 var mutexBloqueados sync.Mutex
-
 
 // ---------------Inicializar---------------
 func InitLogger(nivel string) {
@@ -1041,20 +1039,21 @@ func RegistrarModulo(nombre string, ip string, puerto int) {
 	defer mutexIO.Unlock()
 
 	nuevoDispositivo := &DispositivoIO{
-		Nombre:         nombre,
-		IP:             ip,
-		Puerto:         puerto,
-		Ocupado:        false,
-		PIDActual:      -1,
+		Nombre:    nombre,
+		IP:        ip,
+		Puerto:    puerto,
+		Ocupado:   false,
+		PIDActual: -1,
 	}
 	modulosIO[nombre] = append(modulosIO[nombre], nuevoDispositivo)
-	var Mensaje struct {
-		Pid         int    `json:"pid"`
-		Dispositivo string `json:"dispositivo"`
-		FinIo       bool   `json:"finio"`
+
+	mensaje := MensajeIO{
+		Pid:         -1,
+		Dispositivo: nombre,
+		FinIo:       false,
 	}
-	Motivo <- Mensaje
-	IODisponible <- nombre
+
+	IODisponible <- mensaje
 	Logger.Debug(fmt.Sprintf("Dispositivo IO registrado: %s (%s:%d)\n", nombre, ip, puerto))
 }
 
@@ -1099,12 +1098,11 @@ func ObtenerIOPorPID(pid int) *DispositivoIO {
 	return nil
 }
 
-
 // marca el IO como ocupado
 func Ocupar(nombre string, proceso *ProcesoIo) {
 	mutexIO.Lock()
 	defer mutexIO.Unlock()
-		dispositivos := modulosIO[nombre]
+	dispositivos := modulosIO[nombre]
 	for _, io := range dispositivos {
 		if !io.Ocupado {
 			io.Ocupado = true
@@ -1124,7 +1122,7 @@ func Liberar(pid int) {
 				io.Ocupado = false
 				io.PIDActual = -1
 				Logger.Debug(fmt.Sprintf("Liberado IO %s (%s:%d) del PID %d", io.Nombre, io.IP, io.Puerto, pid))
-				
+
 			}
 		}
 	}
@@ -1132,8 +1130,8 @@ func Liberar(pid int) {
 }
 
 func ObtenerSiguienteBloqueado(nombre string) *ProcesoIo {
-	mutexIO.Lock()
-	defer mutexIO.Unlock()
+	mutexBloqueados.Lock()
+	defer mutexBloqueados.Unlock()
 
 	for i, proceso := range ColaBloqueados {
 		if proceso.NombreIO == nombre {
@@ -1144,7 +1142,7 @@ func ObtenerSiguienteBloqueado(nombre string) *ProcesoIo {
 		}
 	}
 
-	Logger.Error(fmt.Sprintf("No hay procesos bloqueados para IO: %s", nombre))
+	Logger.Debug(fmt.Sprintf("No hay procesos bloqueados para IO: %s", nombre))
 	return nil
 }
 
@@ -1157,15 +1155,18 @@ func AgregarABloqueados(proceso *ProcesoIo) {
 
 // ------------------HTTP IO------------------
 func RespuestaIO(w http.ResponseWriter, r *http.Request) {
-	var mensaje Mensaje 
-	if err:=json.NewDecoder(r.Body).Decode(&mensaje); err!=nil{
+	var mensaje MensajeIO
+	if err := json.NewDecoder(r.Body).Decode(&mensaje); err != nil {
 		Logger.Error(fmt.Sprintf("Error al decodificar handshake: %s", err))
 	}
-	Motivo <- mensaje
-	if Mensaje.FinIo {
-		FinDeIO <- Mensaje.Pid
+	IODisponible <- mensaje
+	if mensaje.FinIo {
+		FinDeIO <- mensaje.Pid
+		Logger.Debug(fmt.Sprintf("Liberacion de IO %d", mensaje.Pid))
+	} else {
+		Logger.Debug(fmt.Sprintf("Desconexion de IO %d", mensaje.Pid))
 	}
-	
+
 	Logger.Debug(fmt.Sprintf("Desconexion de IO %d", mensaje.Pid))
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
@@ -1527,17 +1528,18 @@ func IO(nombreIO string, duracionMs int) {
 
 	go func() {
 		for {
-			mensaje := <-Motivo
+			mensaje := <-IODisponible
 			if mensaje.FinIo {
-				// Desencolar y reenviar al siguiente
-				Liberar(mensaje.Pid)
+				if mensaje.Pid != -1 {
+					Liberar(mensaje.Pid)
+				}
 				siguienteProceso := ObtenerSiguienteBloqueado(mensaje.Dispositivo)
 				if siguienteProceso != nil {
 					EnviarPedidoIO(mensaje.Dispositivo, siguienteProceso.Pid, siguienteProceso.Duracion)
 					Ocupar(mensaje.Dispositivo, siguienteProceso)
 					Logger.Debug(fmt.Sprintf("Enviando proceso %d al IO %s.\n", siguienteProceso.Pid, mensaje.Dispositivo))
 				} else {
-					Logger.Debug(fmt.Sprintf("No hay mas procesos esperando al IO %s.\n", mensaje.Dispositivo))
+					Logger.Debug(fmt.Sprintf("No hay mas procesos esperando a IO %s.\n", mensaje.Dispositivo))
 				}
 			} else {
 				dispositivo := ObtenerIOPorPID(mensaje.Pid)
@@ -1545,17 +1547,15 @@ func IO(nombreIO string, duracionMs int) {
 				ColaIO.mutexColaPID.Lock()
 				ColaIO.EncolarPID(dispositivo.PIDActual)
 				EXIT()
-				if {
 
-				}
-				for len(dispositivo.ColaBloqueados) > 0 {
-					// Desencolás el primer proceso
-					proceso := ObtenerSiguienteBloqueado(nombre)
-
-					
+				for {
+					proceso := ObtenerSiguienteBloqueado(dispositivo.Nombre)
+					if proceso == nil {
+						break
+					}
+					Logger.Debug(fmt.Sprintf("(PID: %d) Pasa de BLOQUEADO a EXIT por desconexión de %s", proceso.Pid, dispositivo.Nombre))
+					ColaExit.mutexColaPID.Lock()
 					ColaExit.EncolarPID(proceso.Pid)
-
-					
 					EXIT()
 				}
 
