@@ -10,16 +10,13 @@ import (
 	"log/slog"
 	"sort"
 
-	//"net"
 	"net/http"
 	"os"
 	"strconv"
 	"sync"
 	"time"
 
-	//"github.com/sisoputnfrba/tp-golang/kernel/dispositivos"
 	"github.com/sisoputnfrba/tp-golang/kernel/globals"
-	connectionUtils "github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
 // ---------------CONSTANTES---------------
@@ -46,7 +43,7 @@ type PCB struct {
 	Pc                  int                `json:"pcb"`
 	Mtiempo             [TOTAL_ESTADOS]int `json:"mt"`
 	Mestado             [TOTAL_ESTADOS]int `json:"me"`
-	TiempoEstado        int64
+	TiempoEstado        float64
 	TiempoEntradaEstado time.Time
 	Motivo              string
 	Estimacion          float64
@@ -80,6 +77,7 @@ type GestorRespuestas struct {
 	mu      sync.Mutex
 	canales map[int]chan ResultadoCPU
 }
+
 type ColaProcesos struct {
 	mutex    sync.Mutex
 	procesos []*Proceso
@@ -147,7 +145,7 @@ var ColaBloqueados []*ProcesoIo
 var mutexBloqueados sync.Mutex
 
 // ---------------Inicializar---------------
-func InitLogger(nivel string) {
+func InitLogger() {
 	logFile, err := os.OpenFile("logsKernel.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
 	if err != nil {
 		panic("No se pudo abrir el archivo de logs: " + err.Error())
@@ -156,7 +154,7 @@ func InitLogger(nivel string) {
 	multiWriter := io.MultiWriter(os.Stdout, logFile)
 	var logLevel slog.Level
 
-	switch nivel {
+	switch globals.ClientConfig.LogLevel {
 	case "DEBUG":
 		logLevel = slog.LevelDebug
 	case "INFO":
@@ -177,21 +175,21 @@ func InitLogger(nivel string) {
 	Logger = slog.New(handler)
 }
 
-func init() {
-	globals.ClientConfig = &globals.Config{}
-	InitLogger(globals.ClientConfig.LogLevel)
-	err := connectionUtils.IniciarConfiguracion("configKernel/config.json", globals.ClientConfig)
-	if err != nil {
-		Logger.Error("Error al cargar configuracion: " + err.Error())
-		panic("Abortando por error de configuracion")
-	}
-}
+// func init() {
+// 	globals.ClientConfig = &globals.Config{}
+// 	InitLogger(globals.ClientConfig.LogLevel)
+// 	err := IniciarConfiguracion()
+// 	if err != nil {
+// 		Logger.Error("Error al cargar configuracion: " + err.Error())
+// 		panic("Abortando por error de configuracion")
+// 	}
+// }
 
 func ConfigurarLogger() {
 	logFile, err := os.OpenFile("logsKernel.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
 	if err != nil {
 		Logger.Error("Error al realizar ConfigurarLogger: " + err.Error())
-		panic("error fatal: configuración inválida")
+		panic("error fatal: configuracion invalida")
 	}
 	mw := io.MultiWriter(os.Stdout, logFile)
 	log.SetOutput(mw)
@@ -208,6 +206,8 @@ func InitColas() {
 	ColasEstados[ESTADO_EXIT] = &ColaProcesos{}
 }
 func InicializarLargoPlazo() {
+	InitColas()
+	ProcesoInicial()
 	go func() {
 		fmt.Print("Presione Enter") // No tenemos que loggear esto, sino que lo muestre por consola
 		bufio.NewReader(os.Stdin).ReadBytes('\n')
@@ -216,24 +216,26 @@ func InicializarLargoPlazo() {
 	}()
 	ConfigKernel := globals.ClientConfig
 	if ConfigKernel == nil {
-		Logger.Error("Error al inicializar configuración: configuración no cargada")
-		panic("Error fatal: configuración no cargada")
+		Logger.Error("Error al inicializar configuracion: configuracion no cargada")
+		panic("Error fatal: configuracion no cargada")
 	}
+
 	switch ConfigKernel.ReadyIngressAlgorithm {
 	case "FIFO":
 		go PlanificarLPConFIFO()
 	case "PMCP":
 		go PlanificarLPConPMCP()
 	default:
-		Logger.Error(fmt.Sprintf("Algoritmo de planificación no válido: %s", ConfigKernel.ReadyIngressAlgorithm))
-		panic("Error fatal: algoritmo de planificación inválido")
+		Logger.Error(fmt.Sprintf("Algoritmo de planificacion no valido: %s", ConfigKernel.ReadyIngressAlgorithm))
+		panic("Error fatal: algoritmo de planificacion invalido")
 	}
 }
+
 func InicializarCortoPlazo() {
 	ConfigKernel := globals.ClientConfig
 	if ConfigKernel == nil {
-		Logger.Error("Error al inicializar configuración: configuración no cargada")
-		panic("Error fatal: configuración no cargada")
+		Logger.Error("Error al inicializar configuracion: configuracion no cargada")
+		panic("Error fatal: configuracion no cargada")
 	}
 	switch ConfigKernel.SchedulerAlgorithm {
 	case "FIFO":
@@ -243,8 +245,8 @@ func InicializarCortoPlazo() {
 	case "SRT":
 		go PlanificarCPConSRT()
 	default:
-		Logger.Error(fmt.Sprintf("Algoritmo de planificación no válido: %s", ConfigKernel.ReadyIngressAlgorithm))
-		panic("Error fatal: algoritmo de planificación inválido")
+		Logger.Error(fmt.Sprintf("Algoritmo de planificacion no valido: %s", ConfigKernel.ReadyIngressAlgorithm))
+		panic("Error fatal: algoritmo de planificacion invalido")
 	}
 }
 
@@ -261,7 +263,7 @@ func ProcesoInicial() {
 
 	tamanioarchivo, err := strconv.Atoi(tamanioStr)
 	if err != nil {
-		Logger.Error("Tamaño inválido: " + err.Error())
+		Logger.Error("Tamanio invalido: " + err.Error())
 		os.Exit(1)
 	}
 
@@ -270,15 +272,15 @@ func ProcesoInicial() {
 
 	// Encolar directamente en NEW
 	ColasEstados[ESTADO_NEW].Encolar(primerproceso)
-	Logger.Info(fmt.Sprintf("Creación de Proceso: ## (<PID%d>) Se crea el proceso - Estado: NEW", primerproceso.Pcb.Pid))
+	Logger.Info(fmt.Sprintf("Creacion de Proceso: ## (<PID%d>) Se crea el proceso - Estado: NEW", primerproceso.Pcb.Pid))
 
 	// Avisar al planificador que hay un proceso esperando en NEW
 	select {
 	case NotificarLargoPlazo <- struct{}{}:
-		Logger.Debug("Se informó al planificador que hay un proceso nuevo en NEW")
+		Logger.Debug("Se informo al planificador que hay un proceso nuevo en NEW")
 	default:
 
-		Logger.Error("No se informó al planificador que hay un proceso nuevo en NEW ya que no era necesario")
+		Logger.Error("No se informo al planificador que hay un proceso nuevo en NEW ya que no era necesario")
 	}
 }
 func CrearProceso(path string, tamanio int) *Proceso {
@@ -338,7 +340,7 @@ func (gr *GestorRespuestas) Eliminar(pid int) {
 func PlanificarLPConFIFO() {
 	go func() {
 		<-IniciarLargoPlazoChan
-		Logger.Debug("Se inicializó Largo Plazo con FIFO")
+		Logger.Debug("Se inicializo Largo Plazo con FIFO")
 
 		for {
 			<-NotificarLargoPlazo
@@ -435,9 +437,9 @@ func PlanificarLPConPMCP() {
 
 						select {
 						case ReadyChan <- struct{}{}:
-							Logger.Debug("Se informó que hay un proceso nuevo en READY")
+							Logger.Debug("Se informo que hay un proceso nuevo en READY")
 						default:
-							Logger.Warn("No se informó que hay un proceso nuevo en READY: canal bloqueado o lleno")
+							Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
 						}
 
 						continue // Intentar seguir inicializando más procesos
@@ -465,9 +467,9 @@ func PlanificarLPConPMCP() {
 
 						select {
 						case ReadyChan <- struct{}{}:
-							Logger.Debug("Se informó que hay un proceso nuevo en READY")
+							Logger.Debug("Se informo que hay un proceso nuevo en READY")
 						default:
-							Logger.Warn("No se informó que hay un proceso nuevo en READY: canal bloqueado o lleno")
+							Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
 						}
 
 						continue // Intentar seguir inicializando más procesos
@@ -548,12 +550,13 @@ func PlanificarCPConSJF() {
 			for {
 				// Busca el proceso con menor estimación en la cola READY
 				proceso := ColasEstados[ESTADO_READY].DesencolarConMenorEstimacion()
-
-				duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
-				ActualizarMetricas(&proceso.Pcb, ESTADO_READY, int(duracion.Milliseconds()))
 				if proceso == nil {
 					Logger.Error("Error en el planificador de corto plazo")
 				}
+
+				duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
+				ActualizarMetricas(&proceso.Pcb, ESTADO_READY, int(duracion.Milliseconds()))
+
 				cpu := ObtenerCPULibre(proceso.Pcb.Pid)
 				Logger.Debug(fmt.Sprintf("CPU %s asociada al proceso PID %d", cpu.ID, proceso.Pcb.Pid))
 
@@ -601,90 +604,112 @@ func PlanificarCPConSRT() {
 		for {
 			<-ReadyChan
 			if HayCPULibre() {
-				proceso := ColasEstados[ESTADO_READY].DesencolarConMenorEstimacion()
-				duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
-				ActualizarMetricas(&proceso.Pcb, ESTADO_READY, int(duracion.Milliseconds()))
-				cpu := ObtenerCPULibre(proceso.Pcb.Pid)
-				Logger.Debug(fmt.Sprintf("CPU %s asociada al proceso PID %d", cpu.ID, proceso.Pcb.Pid))
-				canal := gestorRespuestas.Registrar(proceso.Pcb.Pid)
-				Logger.Debug(fmt.Sprintf("Creando canal para el proceso <PID:%d>", proceso.Pcb.Pid))
-
-				EnviarADispatch(cpu, proceso.Pcb.Pid, proceso.Pcb.Pc)
-				ColasEstados[ESTADO_EXECUTE].Encolar(proceso)
-				Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado READY al estado EXECUTE", proceso.Pcb.Pid))
+				EnviarProcesoAEjecutar()
 
 			} else {
-
-				go func() {
-
-					menorReady := ColasEstados[ESTADO_READY].ObtenerMenorEstimacion()
-					mayorExec := ColasEstados[ESTADO_EXECUTE].ObtenerMayorEstimacion()
-					//unlock
-					if menorReady.Pcb.Estimacion < mayorExec.Pcb.Estimacion {
-
-						CpuADesalojar := ObtenerCpuConPID(mayorExec.Pcb.Pid)
-						CheckInterrut(CpuADesalojar, mayorExec.Pcb.Pid)
-						procesoAdesalojar := ColasEstados[ESTADO_EXECUTE].DesencolarConMayorEstimacion()
-						Logger.Info(fmt.Sprintf("## (<PID%d>) - Desalojado por algoritmo SRT", procesoAdesalojar.Pcb.Pid))
-						duracion := time.Since(procesoAdesalojar.Pcb.TiempoEntradaEstado)
-						ActualizarMetricas(&procesoAdesalojar.Pcb, ESTADO_EXECUTE, int(duracion.Milliseconds()))
-
-						Logger.Debug(fmt.Sprintf("Estimacion anterior del proceso <PID> %d) -(<Estimacion Anterior> %f)", procesoAdesalojar.Pcb.Pid, procesoAdesalojar.Pcb.Estimacion))
-						Rafaga := time.Since(procesoAdesalojar.Pcb.TiempoEntradaEstado).Milliseconds()
-						procesoAdesalojar.Pcb.Estimacion -= Rafaga
-						Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso (<PID> %d) -(<Estimacion> %f) ", procesoAdesalojar.Pcb.Pid, procesoAdesalojar.Pcb.Estimacion))
-
-						ColasEstados[ESTADO_READY].Encolar(procesoAdesalojar)
-
-						Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado EXECUTE al estado READY", procesoAdesalojar.Pcb.Pid))
-						LiberarCPUConPID(mayorExec.Pcb.Pid)
-						nuevoProceso := ColasEstados[ESTADO_READY].DesencolarConMenorEstimacion()
-
-						nuevoProcesoDuracion := time.Since(procesoAdesalojar.Pcb.TiempoEntradaEstado)
-						ActualizarMetricas(&procesoAdesalojar.Pcb, ESTADO_READY, int(nuevoProcesoDuracion.Milliseconds()))
-
-						cpu := AsignarCPU(CpuADesalojar.ID, nuevoProceso.Pcb.Pid)
-
-						ColasEstados[ESTADO_EXECUTE].Encolar(nuevoProceso)
-						EnviarADispatch(cpu, nuevoProceso.Pcb.Pid, nuevoProceso.Pcb.Pc)
-						canal := gestorRespuestas.Registrar(nuevoProceso.Pcb.Pid)
-					}
-				}()
+				go EvaluarDesalojo()
 			}
 		}
 	}()
 }
+func EnviarProcesoAEjecutar() {
+	proceso := ColasEstados[ESTADO_READY].DesencolarConMenorEstimacion()
+	duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
+	ActualizarMetricas(&proceso.Pcb, ESTADO_READY, int(duracion.Milliseconds()))
+	cpu := ObtenerCPULibre(proceso.Pcb.Pid)
+	Logger.Debug(fmt.Sprintf("CPU %s asociada al proceso PID %d", cpu.ID, proceso.Pcb.Pid))
+	canal := gestorRespuestas.Registrar(proceso.Pcb.Pid)
+	Logger.Debug(fmt.Sprintf("Creando canal para el proceso <PID:%d>", proceso.Pcb.Pid))
+	EnviarADispatch(cpu, proceso.Pcb.Pid, proceso.Pcb.Pc)
+	ColasEstados[ESTADO_EXECUTE].Encolar(proceso)
+	Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado READY al estado EXECUTE", proceso.Pcb.Pid))
+	go EsperarResultadoCPU(proceso, canal)
+}
+func EsperarResultadoCPU(proceso *Proceso, canal chan ResultadoCPU) {
+	Logger.Debug(fmt.Sprintf("Esperando confirmacion de CPU para PID%d", proceso.Pcb.Pid))
+	resultado := <-canal
+	Logger.Debug(fmt.Sprintf("Respuesta recibida para PID%d", resultado.Pid))
+	gestorRespuestas.Eliminar(resultado.Pid)
 
+	proceso.Pcb.Pc = resultado.Pc
+	proceso.Pcb.Motivo = resultado.Motivo
+
+	if resultado.Motivo == "Interrupcion" {
+		R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
+		alpha := globals.ClientConfig.Alpha
+		estAnterior := proceso.Pcb.Estimacion
+		proceso.Pcb.Estimacion = float64(R)*alpha + (1-alpha)*estAnterior
+		Logger.Debug(fmt.Sprintf("Estimacion anterior del proceso <PID> %d) -(<Estimacion Anterior> %f)", proceso.Pcb.Pid, estAnterior))
+		Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso (<PID> %d) -(<Estimacion> %f) ", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
+
+	} else if resultado.Motivo == "Desalojo" {
+		R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
+		proceso.Pcb.Estimacion -= float64(R)
+	}
+	ProcesarResultadoCPU(resultado)
+}
+func EvaluarDesalojo() {
+	menorReady := ColasEstados[ESTADO_READY].ObtenerMenorEstimacion()
+	mayorExec := ColasEstados[ESTADO_EXECUTE].ObtenerMayorEstimacion()
+	if menorReady.Pcb.Estimacion < mayorExec.Pcb.Estimacion {
+		CpuA := ObtenerCpuConPID(mayorExec.Pcb.Pid)
+		CheckInterrut(CpuA, mayorExec.Pcb.Pid)
+
+		procesoADesalojar := ColasEstados[ESTADO_EXECUTE].BuscarYRemover(mayorExec.Pcb.Pid)
+		duracionE := time.Since(procesoADesalojar.Pcb.TiempoEntradaEstado)
+		ActualizarMetricas(&procesoADesalojar.Pcb, ESTADO_EXECUTE, int(duracionE.Milliseconds()))
+		ColasEstados[ESTADO_READY].Encolar(procesoADesalojar)
+
+		select {
+		case ReadyChan <- struct{}{}:
+			Logger.Debug("Se informo que hay un proceso nuevo en READY")
+		default:
+			Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
+		}
+
+		procesoAEjecutar := ColasEstados[ESTADO_READY].BuscarYRemover(menorReady.Pcb.Pid)
+		duracionR := time.Since(procesoAEjecutar.Pcb.TiempoEntradaEstado)
+		ActualizarMetricas(&procesoAEjecutar.Pcb, ESTADO_READY, int(duracionR.Milliseconds()))
+		ColasEstados[ESTADO_EXECUTE].Encolar(procesoAEjecutar)
+
+		Cpu := AsignarCPU(CpuA.ID, procesoAEjecutar.Pcb.Pid)
+		EnviarADispatch(Cpu, procesoAEjecutar.Pcb.Pid, procesoAEjecutar.Pcb.Pc)
+
+		canal := gestorRespuestas.Registrar(procesoAEjecutar.Pcb.Pid)
+		go EsperarResultadoCPU(procesoAEjecutar, canal)
+
+	}
+}
 func ProcesarResultadoCPU(resultado ResultadoCPU) {
 	Cpu := ObtenerCpuConPID(resultado.Pid)
 	switch resultado.Motivo {
 	case "Fin de proceso":
-		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicitó syscall: <IO>"), resultado.Pid)
+		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <IO>", resultado.Pid))
 		ColaExit.mutexColaPID.Lock()
 		ColaExit.EncolarPID(resultado.Pid)
 		EXIT()
 		EnviarAContinuarCPU(Cpu, resultado.Pid)
 	case "Interrupcion":
-		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicitó syscall: <IO>"), resultado.Pid)
+		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <IO>", resultado.Pid))
 		ColaIO.mutexColaPID.Lock()
 		ColaIO.EncolarPID(resultado.Pid)
 		IO(resultado.Argumento1, resultado.Argumento2)
 		EnviarAContinuarCPU(Cpu, resultado.Pid)
 	case "Dump memory":
-		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicitó syscall: <DUMP_MEMORY>"), resultado.Pid)
+		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <DUMP_MEMORY>", resultado.Pid))
 		ColaDumpMemory.mutexColaPID.Lock()
 		ColaDumpMemory.EncolarPID(resultado.Pid)
 		DUMP_MEMORY()
 		EnviarAContinuarCPU(Cpu, resultado.Pid)
 	case "Iniciar proceso":
-		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicitó syscall: <INIT_PROC>"), resultado.Pid)
+		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <INIT_PROC>", resultado.Pid))
 		INIT_PROC(resultado.Argumento1, resultado.Argumento2)
 		EnviarAContinuarCPU(Cpu, resultado.Pid)
 	case "Replanificacion":
-		Logger.Debug("Se detectó motivo para PID %d: Replanificacion", resultado.Pid)
+		Logger.Debug(fmt.Sprintf("Se detecto motivo para PID %d: Replanificacion", resultado.Pid))
 		// Implementar más adelante
 	default:
-		Logger.Warn("Motivo desconocido para PID %d: %s", resultado.Pid, resultado.Motivo)
+		Logger.Warn(fmt.Sprintf("Motivo desconocido para PID %d: %s", resultado.Pid, resultado.Motivo))
 	}
 }
 
@@ -699,7 +724,7 @@ func PlanificarMedianoPlazo() {
 				go IniciarTimerSuspension(pid)
 
 			case pid := <-FinDeIO:
-				Logger.Debug(fmt.Sprintf("PID %d: informó Fin de IO", pid))
+				Logger.Debug(fmt.Sprintf("PID %d: informo Fin de IO", pid))
 
 				proceso := ColasEstados[ESTADO_BLOCKED].BuscarYRemover(pid)
 				if proceso != nil {
@@ -709,13 +734,13 @@ func PlanificarMedianoPlazo() {
 					Logger.Debug(fmt.Sprintf("PID %d: encontrado en BLOCKED", pid))
 
 					ColasEstados[ESTADO_READY].Encolar(proceso)
-					Logger.Info(fmt.Sprintf("## (<PID:%d>) finalizó IO y pasa a READY", pid))
+					Logger.Info(fmt.Sprintf("## (<PID:%d>) finalizo IO y pasa a READY", pid))
 
 					select {
 					case ReadyChan <- struct{}{}:
-						Logger.Debug("Se manda señal de que hay proceso en READY")
+						Logger.Debug("Se manda senial de que hay proceso en READY")
 					default:
-						Logger.Warn("No se mando señal de que hay proceso en READY")
+						Logger.Warn("No se mando senial de que hay proceso en READY")
 					}
 				} else {
 					// No está en BLOCKED, buscar en SUSP_BLOCKED
@@ -737,7 +762,7 @@ func PlanificarMedianoPlazo() {
 
 			case pid := <-FinDump:
 
-				Logger.Debug(fmt.Sprintf("PID %d: informó Fin de DUMP", pid))
+				Logger.Debug(fmt.Sprintf("PID %d: informo Fin de DUMP", pid))
 				proceso := ColasEstados[ESTADO_BLOCKED].BuscarYRemover(pid)
 				duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
 				ActualizarMetricas(&proceso.Pcb, ESTADO_BLOCKED, int(duracion.Milliseconds()))
@@ -748,7 +773,7 @@ func PlanificarMedianoPlazo() {
 
 				select {
 				case ReadyChan <- struct{}{}:
-					Logger.Debug("Se manda señal de que hay proceso en READY")
+					Logger.Debug("Se manda senial de que hay proceso en READY")
 				default:
 				}
 			}
@@ -770,7 +795,7 @@ func IniciarTimerSuspension(pid int) {
 		ActualizarMetricas(&proceso.Pcb, ESTADO_BLOCKED, int(duracion.Milliseconds()))
 
 		ColasEstados[ESTADO_SUSP_BLOCKED].Encolar(proceso)
-		Logger.Info(fmt.Sprintf("## (<PID>) Pasa del estado <BLOCKED> al estado <SUSP_BLOCKED>"))
+		Logger.Info("## (<PID>) Pasa del estado <BLOCKED> al estado <SUSP_BLOCKED>")
 
 		// Avisamos a memoria que lo mande a swap
 		NotificarMemoriaSuspender(proceso.Pcb.Pid)
@@ -783,7 +808,7 @@ func IniciarTimerSuspension(pid int) {
 		}
 	} else {
 		// No está en BLOCKED → ya terminó IO antes del timeout
-		Logger.Debug(fmt.Sprintf("## (<PID:%d>) Timer cancelado, proceso ya no está en BLOCKED", pid))
+		Logger.Debug(fmt.Sprintf("## (<PID:%d>) Timer cancelado, proceso ya no esta en BLOCKED", pid))
 	}
 }
 
@@ -910,21 +935,38 @@ func (cola *ColaProcesos) DesencolarConMenorEstimacion() *Proceso { //Función q
 	cola.procesos = append(cola.procesos[:minIdx], cola.procesos[minIdx+1:]...)
 	return proceso
 }
-func ObtenerMayorEstimacion() *Proceso { // Esta función recorre todos los procesos en READY y devuelve el de menor estimación
-	ColasEstados[ESTADO_EXECUTE].mutex.Lock()
-	defer ColasEstados[ESTADO_EXECUTE].mutex.Unlock()
+func (cola *ColaProcesos) ObtenerMenorEstimacion() *Proceso {
+	cola.mutex.Lock()
+	defer cola.mutex.Unlock()
 
-	if len(ColasEstados[ESTADO_EXECUTE].procesos) == 0 {
+	if len(cola.procesos) == 0 {
 		return nil
 	}
 
-	max := ColasEstados[ESTADO_EXECUTE].procesos[0]
-	for _, p := range ColasEstados[ESTADO_EXECUTE].procesos[1:] {
-		if p.Pcb.Estimacion > max.Pcb.Estimacion {
-			max = p
+	menor := cola.procesos[0]
+	for _, p := range cola.procesos[1:] {
+		if p.Pcb.Estimacion < menor.Pcb.Estimacion {
+			menor = p
 		}
 	}
-	return max
+	return menor
+}
+
+func (cola *ColaProcesos) ObtenerMayorEstimacion() *Proceso {
+	cola.mutex.Lock()
+	defer cola.mutex.Unlock()
+
+	if len(cola.procesos) == 0 {
+		return nil
+	}
+
+	mayor := cola.procesos[0]
+	for _, p := range cola.procesos[1:] {
+		if p.Pcb.Estimacion > mayor.Pcb.Estimacion {
+			mayor = p
+		}
+	}
+	return mayor
 }
 
 // ---------------HTTP Memoria---------------
@@ -982,17 +1024,17 @@ func NotificarFinProcesoAMemoria(pid int) bool {
 	url := fmt.Sprintf("http://%s:%d/finalizar-proceso", globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		Logger.Error(fmt.Sprintf("Error notificando a Memoria la finalización del PID %d: %s", pid, err))
+		Logger.Error(fmt.Sprintf("Error notificando a Memoria la finalizacion del PID %d: %s", pid, err))
 		return false
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusOK {
-		Logger.Debug(fmt.Sprintf("Memoria confirmó liberación de PID %d", pid))
+		Logger.Debug(fmt.Sprintf("Memoria confirmo liberacion de PID %d", pid))
 		return true
 	}
 
-	Logger.Debug(fmt.Sprintf("Memoria respondió con estado no exitoso para PID %d: %s", pid, resp.Status))
+	Logger.Debug(fmt.Sprintf("Memoria respondio con estado no exitoso para PID %d: %s", pid, resp.Status))
 	return false
 }
 func NotificarMemoriaSuspender(pid int) {
@@ -1001,7 +1043,7 @@ func NotificarMemoriaSuspender(pid int) {
 
 	_, err := http.Post(url, "application/json", bytes.NewBuffer([]byte(body)))
 	if err != nil {
-		Logger.Error(fmt.Sprintf("Error notificando a memoria suspender", "pid", pid, "error", err))
+		Logger.Error(fmt.Sprintf("Error notificando a memoria suspender pid%d", pid))
 	} else {
 		Logger.Debug(fmt.Sprintf("Memoria notificada para suspender PID %d", pid))
 	}
@@ -1025,10 +1067,10 @@ func NotificarMemoriaDesSuspender(pid int) bool {
 	}
 
 	if resp.StatusCode == http.StatusOK {
-		Logger.Debug(fmt.Sprintf("Memoria confirmó des-suspensión PID %d: %s", pid, string(resBody)))
+		Logger.Debug(fmt.Sprintf("Memoria confirmo des-suspension PID %d: %s", pid, string(resBody)))
 		return true
 	} else {
-		Logger.Error(fmt.Sprintf("Memoria respondió error al des-suspender PID %d: %s", pid, string(resBody)))
+		Logger.Error(fmt.Sprintf("Memoria respondio error al des-suspender PID %d: %s", pid, string(resBody)))
 		return false
 	}
 }
@@ -1071,7 +1113,7 @@ func ObtenerDisponible(nombre string) *DispositivoIO {
 	defer mutexIO.Unlock()
 	lista, ok := modulosIO[nombre]
 	if !ok {
-		Logger.Warn(fmt.Sprintf("No se encontró módulo IO con nombre: %s", nombre))
+		Logger.Warn(fmt.Sprintf("No se encontro modulo IO con nombre: %s", nombre))
 		return nil
 	}
 	for _, dispositivo := range lista {
@@ -1094,7 +1136,7 @@ func ObtenerIOPorPID(pid int) *DispositivoIO {
 			}
 		}
 	}
-	Logger.Error(fmt.Sprintf("No se encontró ningún IO ocupado por PID %d", pid))
+	Logger.Error(fmt.Sprintf("No se encontro ningun IO ocupado por PID %d", pid))
 	return nil
 }
 
@@ -1126,7 +1168,7 @@ func Liberar(pid int) {
 			}
 		}
 	}
-	Logger.Error(fmt.Sprintf("No se encontró IO ocupado por PID %d", pid))
+	Logger.Error(fmt.Sprintf("No se encontro IO ocupado por PID %d", pid))
 }
 
 func ObtenerSiguienteBloqueado(nombre string) *ProcesoIo {
@@ -1152,6 +1194,34 @@ func AgregarABloqueados(proceso *ProcesoIo) {
 	ColaBloqueados = append(ColaBloqueados, proceso)
 	Logger.Debug(fmt.Sprintf("PID %d agregado a la cola global de bloqueados (IO: %s)", proceso.Pid, proceso.NombreIO))
 }
+func EliminarIOPorPID(pid int) {
+	mutexIO.Lock()
+	defer mutexIO.Unlock()
+	for nombre, dispositivos := range modulosIO {
+		for i, dispositivo := range dispositivos {
+			if dispositivo.PIDActual == pid {
+				Logger.Debug(fmt.Sprintf("Eliminando dispositivo IO '%s' (%s:%d) asociado a PID %d",
+					dispositivo.Nombre, dispositivo.IP, dispositivo.Puerto, pid))
+
+				// Eliminar el dispositivo del slice
+				modulosIO[nombre] = append(dispositivos[:i], dispositivos[i+1:]...)
+
+				// Si no queda ningún dispositivo bajo este nombre, eliminar la clave del map
+				if len(modulosIO[nombre]) == 0 {
+					delete(modulosIO, nombre)
+
+					return
+				}
+			}
+		}
+		Logger.Error(fmt.Sprintf("No se encontro ningun dispositivo IO asociado al PID %d", pid))
+	}
+}
+func ExisteDispositivo(nombre string) bool {
+	mutexIO.Lock()
+	defer mutexIO.Unlock()
+	return len(modulosIO[nombre]) > 0
+}
 
 // ------------------HTTP IO------------------
 func RespuestaIO(w http.ResponseWriter, r *http.Request) {
@@ -1173,7 +1243,7 @@ func RespuestaIO(w http.ResponseWriter, r *http.Request) {
 }
 func RecibirHandshakeIo(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost { //verifico que sea un POST
-		http.Error(w, "Método no permitido", http.StatusMethodNotAllowed)
+		http.Error(w, "Metodo no permitido", http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -1190,32 +1260,32 @@ func RecibirHandshakeIo(w http.ResponseWriter, r *http.Request) {
 func EnviarPedidoIO(nombre string, pid int, duracion int) {
 	io := ObtenerDisponible(nombre)
 	if io == nil {
-		Logger.Error("Error: módulo IO no encontrado")
+		Logger.Error("Error: modulo IO no encontrado")
 		return
 	}
 
 	data := ProcesoIo{Pid: pid, Duracion: duracion}
 	body, err := json.Marshal(data)
 	if err != nil {
-		Logger.Error(fmt.Sprintf("Error al serializar pedido IO:", err))
+		Logger.Error(fmt.Sprintf("Error al serializar pedido IO: %v", err))
 		return
 	}
 
 	url := fmt.Sprintf("http://%s:%d/solicitar-io", io.IP, io.Puerto)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		Logger.Error(fmt.Sprintf("Error al enviar al módulo IO (%s): %s\n", nombre, err))
+		Logger.Error(fmt.Sprintf("Error al enviar al modulo IO (%s): %s\n", nombre, err))
 		return
 	}
 	defer resp.Body.Close()
 
-	Logger.Debug(fmt.Sprintf("Pedido IO enviado a %s: PID=%d, Duración=%dms\n", nombre, pid, duracion))
+	Logger.Debug(fmt.Sprintf("Pedido IO enviado a %s: PID=%d, Duracion=%dms\n", nombre, pid, duracion))
 }
 
 // ------------------HTTP CPU------------------
 func RecibirHandshakeCPU(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "Método no permitido", http.StatusMethodNotAllowed)
+		http.Error(w, "Metodo no permitido", http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -1246,7 +1316,7 @@ func HandlerDeRespuestaCPU(w http.ResponseWriter, r *http.Request) {
 		// Enviar el PCB al canal para desbloquear al planificador
 		canal <- resultado
 	} else {
-		Logger.Error(fmt.Sprintf("No se encontró un canal registrado para el PID %d", resultado.Pid))
+		Logger.Error(fmt.Sprintf("No se encontro un canal registrado para el PID %d", resultado.Pid))
 		http.Error(w, "PID no encontrado", http.StatusNotFound)
 		return
 	}
@@ -1401,9 +1471,9 @@ func INIT_PROC(archivo_pseudocodigo string, tamanio int) {
 				break
 
 			} else {
-				Logger.Debug("Memoria no tiene espacio para el proceso <%d>. Esperando liberación...", nuevoProceso.Pcb.Pid)
+				Logger.Debug(fmt.Sprintf("Memoria no tiene espacio para el proceso <%d>. Esperando liberacion...", nuevoProceso.Pcb.Pid))
 				<-NotificarLargoPlazo // Espera bloqueante
-				log.Println("Señal recibida: Memoria liberó espacio.")
+				log.Println("Senial recibida: Memoria libero espacio.")
 			}
 		}
 	} else {
@@ -1420,7 +1490,7 @@ func EXIT() {
 
 	ok := NotificarFinProcesoAMemoria(pid)
 	if !ok {
-		Logger.Error(fmt.Sprintf("Error: Memoria no confirmó la finalización del proceso PID %d. Abortando transición a EXIT.", pid))
+		Logger.Error(fmt.Sprintf("Error: Memoria no confirmo la finalizacion del proceso PID %d. Abortando transicion a EXIT.", pid))
 		return
 	}
 
@@ -1455,9 +1525,9 @@ func EXIT() {
 	LiberarCPUConPID(pid)
 	select {
 	case NotificarLargoPlazo <- struct{}{}:
-		Logger.Debug("Se notificó que hay memoria disponible")
+		Logger.Debug("Se notifico que hay memoria disponible")
 	default:
-		Logger.Debug("No se notificó que hay memoria disponible")
+		Logger.Debug("No se notifico que hay memoria disponible")
 	}
 }
 func DUMP_MEMORY() {
@@ -1518,10 +1588,10 @@ func IO(nombreIO string, duracionMs int) {
 	io := ObtenerDisponible(nombreIO)
 
 	if io == nil {
-		Logger.Debug(fmt.Sprintf("IO %s ocupado. Bloqueando proceso en la cola de IO <%s>.\n", nombreIO))
+		Logger.Debug(fmt.Sprintf("IO %s ocupado. Bloqueando proceso en la cola de IO <%s>.\n", nombreIO, nombreIO))
 		AgregarABloqueados(procesoIO)
 	} else {
-		Logger.Info(fmt.Sprintf("## (<PID%d>) - Bloqueado por IO: <%s>"), procesoIO.Pid, procesoIO.NombreIO)
+		Logger.Info(fmt.Sprintf("## (<PID%d>) - Bloqueado por IO: <%s>", procesoIO.Pid, procesoIO.NombreIO))
 		Ocupar(nombreIO, procesoIO)
 		EnviarPedidoIO(nombreIO, procesoIO.Pid, procesoIO.Duracion)
 	}
@@ -1543,26 +1613,28 @@ func IO(nombreIO string, duracionMs int) {
 				}
 			} else {
 				dispositivo := ObtenerIOPorPID(mensaje.Pid)
-
-				ColaIO.mutexColaPID.Lock()
-				ColaIO.EncolarPID(dispositivo.PIDActual)
-				EXIT()
-
-				for {
-					proceso := ObtenerSiguienteBloqueado(dispositivo.Nombre)
-					if proceso == nil {
-						break
-					}
-					Logger.Debug(fmt.Sprintf("(PID: %d) Pasa de BLOQUEADO a EXIT por desconexión de %s", proceso.Pid, dispositivo.Nombre))
-					ColaExit.mutexColaPID.Lock()
-					ColaExit.EncolarPID(proceso.Pid)
+				EliminarIOPorPID(dispositivo.PIDActual)
+				if ExisteDispositivo(dispositivo.Nombre) {
+					ColaIO.mutexColaPID.Lock()
+					ColaIO.EncolarPID(dispositivo.PIDActual)
 					EXIT()
-				}
+					break
 
+				} else {
+					for {
+						proceso := ObtenerSiguienteBloqueado(dispositivo.Nombre)
+						if proceso == nil {
+							break
+						}
+						Logger.Debug(fmt.Sprintf("(PID: %d) Pasa de BLOCKED a EXIT por desconexion de %s", proceso.Pid, dispositivo.Nombre))
+						ColaExit.mutexColaPID.Lock()
+						ColaExit.EncolarPID(proceso.Pid)
+						EXIT()
+					}
+				}
 			}
 		}
 	}()
-
 }
 
 // ---------------METRICAS---------------
@@ -1576,7 +1648,7 @@ func LoguearMetricas(pcbALogear *PCB) {
 
 		"NEW", "READY", "EXECUTE", "BLOCKED", "SUSP_READY", "SUSP_BLOCKED",
 	}
-	Logger.Info(fmt.Sprintf("## (<PID %d>) - Métricas de estado:", pcbALogear.Pid))
+	Logger.Info(fmt.Sprintf("## (<PID %d>) - Metricas de estado:", pcbALogear.Pid))
 	for i, nombre := range nombresEstados {
 		Logger.Info(fmt.Sprintf("%s (%s_COUNT) %d (%s_TIME) %d ms",
 			nombre,
@@ -1592,22 +1664,17 @@ func LoguearMetricas(pcbALogear *PCB) {
 func IniciarServidor() {
 
 	globals.ClientConfig = &globals.Config{}
-	err := connectionUtils.IniciarConfiguracion("configKernel/config.json", globals.ClientConfig)
+	err := IniciarConfiguracion()
 
 	if err != nil {
-		Logger.Error("No se pudo cargar la configuracion: " + err.Error())
+		log.Fatalf("No se pudo cargar la configuracion: %v", err.Error())
 		panic("Abortando por error de configuracion")
 	}
+	InitLogger()
+	IniciarKernel()
+	Logger.Debug("Kernel iniciado")
 
 	mux := http.NewServeMux()
-	// IO
-	mux.HandleFunc("/registrar-io", RecibirHandshakeIo)
-	mux.HandleFunc("/respuesta-io", RespuestaIO)
-	// CPU
-	mux.HandleFunc("/handshake-cpu", RecibirHandshakeCPU)
-	mux.HandleFunc("/resultado-cpu", HandlerDeRespuestaCPU)
-
-	Logger.Debug("Kernel iniciado")
 
 	go func() {
 		if err :=
@@ -1616,13 +1683,24 @@ func IniciarServidor() {
 			panic("Abortando por error al inicializar servidor")
 		}
 	}()
-	//EnviarMensajeMemoria()
-	// err = http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortKernel), mux) // Funcion bloqueante, espera indefinidamente hasta que reciba un mensaje
-	// log.Fatalf("Error al iniciar servidor HTTP: %s", err.Error())
+}
 
+func IniciarConfiguracion() error {
+	configFile, err := os.Open("configKernel/config.json")
 	if err != nil {
-		Logger.Error("Error al conectarse con el servidor")
-		panic("Abortando por falla al conectarse con el servidor")
+		return err
 	}
+	defer configFile.Close()
 
+	jsonParser := json.NewDecoder(configFile)
+	if err := jsonParser.Decode(globals.ClientConfig); err != nil {
+		return err
+	}
+	return nil
+}
+
+func IniciarKernel() {
+	InicializarLargoPlazo()
+	InicializarCortoPlazo()
+	go PlanificarMedianoPlazo()
 }
