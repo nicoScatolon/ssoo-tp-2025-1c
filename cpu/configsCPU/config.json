@@ -6,9 +6,12 @@
     "ip_kernel": "127.0.0.1",
     "puerto_kernel": 8001,
     "tlb_entries": 15,
-    "tlb_replacement": "TLB",
+    "tlb_replacement": "LRU",
     "cache_entries": 10,
     "cache_replacement": "CLOCK",
     "cache_delay": 10,
-    "log_level": "DEBUG"
+    "log_level": "DEBUG",
+    "page_size": 64,
+    "entries_per_page": 4,
+    "number_of_levels": 5
 }

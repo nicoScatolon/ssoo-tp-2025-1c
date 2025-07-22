@@ -1,5 +1,11 @@
 package globals
 
+import (
+	"sync"
+	"time"
+
+)
+
 // Config contiene la configuración del módulo CPU
 type Config struct {
 	IPCpu            string `json:"ip_cpu"`
@@ -14,6 +20,66 @@ type Config struct {
 	CacheReplacement string `json:"cache_replacement"`
 	CacheDelay       int    `json:"cache_delay"`
 	LogLevel         string `json:"log_level"`
+	PageSize         int    `json:"page_size"`
+	EntriesPerPage   int    `json:"entries_per_page"`
+	NumberOfLevels   int    `json:"number_of_levels"`
 }
 
 var ConfigCPU *Config
+
+// STRUCTS
+type Handshake struct {
+	Identificador string `json:"identificador"`
+	IP            string `json:"ip"`
+	Puerto        int    `json:"puerto"`
+}
+
+type ContextoEjecucion struct {
+	PID int `json:"pid"`
+	PC  int `json:"pc"`
+}
+
+type Instruccion struct {
+	Tipo        string `json:"tipo"`                     //Tipo de instrucción: NOOP, READ, WRITE, GOTO, IO, INIT_PROC, DUMP_MEMORY, EXIT
+	NombreArch  string `json:"nombre_archivo,omitempty"` //Nombre del archivo De instrucciones
+	Direccion   int    `json:"direccion,omitempty"`      // para READ, WRITE
+	Tamaño      int    `json:"tamaño,omitempty"`         // para INIT_PROC y READ
+	Valor       string `json:"valor,omitempty"`          // para GOTO
+	Dispositivo string `json:"dispositivo,omitempty"`    // para IO
+	TiempoIO    int    `json:"tiempo_io,omitempty"`      // para IO
+}
+
+type EntradaTLB struct {
+	Marco     int
+	Timestamp time.Time //para LRU
+	TiempoDeCarga time.Time  // para FIFO
+}
+
+type EntradaCache struct {
+	Contenido  []byte
+	Modificado bool
+	Uso bool // Bit de uso para el algoritmo de reemplazo
+}
+
+type PeticionMarco struct {
+	PID     int   `json:"pid"`
+	Indices []int `json:"indices"`
+}
+
+
+// Vectores y maps globales
+var TLB = make(map[int]*EntradaTLB) // clave: número de página
+var Cache = make(map[int]*EntradaCache) // clave: número de página
+var CanalesContinuar = make(map[int]chan string) // PID → canal (con motivo)
+var Interrupciones = make(map[int]chan struct{})
+
+//Estas deberían llevar mutex??
+var OrdenCache []int
+var PunteroClock int
+
+
+//MUTEX para evitar condiciones de carrera
+var TLBMutex sync.Mutex
+var CacheMutex sync.Mutex
+var CanalesMutex sync.Mutex
+var InterrupcionesMutex sync.Mutex
