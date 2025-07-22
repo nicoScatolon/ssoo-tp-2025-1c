@@ -7,14 +7,56 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strconv"
 	"time"
 	"log/slog"
+	"os/signal"
+	"syscall"
+	"log"
+	"context"
 
 	"github.com/sisoputnfrba/tp-golang/io/globals"
 )
 
 // CONFIGURACION
+//INICIAR MODULO
+func IniciarServidor() {
+	globals.ClientConfig = &globals.Config{}
+	err := IniciarConfiguracion()
+	if err != nil {
+		log.Fatalf("No se pudo cargar la configuración: %s", err)
+	}
+	ConfigurarLogger()
+
+	// Crear contexto cancelable
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Manejo de señales
+	go EscucharFinalizacionControlada(cancel)
+
+	// Crear y configurar servidor HTTP
+	srv := &http.Server{
+		Addr: fmt.Sprintf(":%d", globals.ClientConfig.PortIO),
+	}
+
+	// Iniciar servidor en una goroutine
+	go func() {
+		Logger.Debug("IO escuchando en el puerto", "puerto", globals.ClientConfig.PortIO)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			Logger.Error("Error al iniciar el servidor HTTP:", "error", err.Error())
+		}
+	}()
+
+	// Esperar cancelación (por señal)
+	<-ctx.Done()
+
+	Logger.Info("Apagando servidor HTTP...")
+	if err := srv.Shutdown(context.Background()); err != nil {
+		Logger.Error("Error al cerrar el servidor HTTP:", "error", err.Error())
+	}
+}
+
+
 func IniciarConfiguracion() error {
 	configFile, err := os.Open("configsIO/config.json")
 	if err != nil {
@@ -29,30 +71,20 @@ func IniciarConfiguracion() error {
 	return nil
 }
 
-func LevantarServidorHTTP(puerto int, mux *http.ServeMux) {
-	go func() {
-		Logger.Debug("CPU escuchando en el puerto", "puerto", puerto)
-		if err := http.ListenAndServe(":"+strconv.Itoa(puerto), mux); err != nil {
-			Logger.Error("Error al iniciar servidor HTTP:", "error", err.Error())
-		}
-	}()
-}
-
 //LOGGER
 var Logger *slog.Logger
 
 func ConfigurarLogger() {
-	nombreArchivo := "logs/memoria.log"
+	nombreArchivo := "logs/io.log"
 
 	err := os.MkdirAll("logs", os.ModePerm)
 	if err != nil {
-		Logger.Error("No se pudo crear carpeta de logs", "error", err)
-		panic(err)
+		log.Fatalf("No se pudo crear carpeta de logs: %v", err)
 	}
 
 	logFile, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
 	if err != nil {
-		Logger.Error("No se pudo abrir el archivo de log", "archivo", nombreArchivo, "error", err)
+		log.Fatalf("No se pudo abrir el archivo de log: %v", err)
 		panic(err)
 	}
 	
@@ -76,27 +108,9 @@ func ConfigurarLogger() {
 	})
 
 	Logger = slog.New(handler)
-	Logger.Info("Logger de memoria iniciado correctamente")
+	Logger.Debug("Logger de IO iniciado correctamente")
 }
 
-
-//INICIAR MODULO
-func IniciarServidor() {
-	globals.ClientConfig = &globals.Config{}
-	err := IniciarConfiguracion()
-	ConfigurarLogger()
-	if err != nil {
-		Logger.Error(fmt.Sprintf("No se pudo cargar la configuracion: %s", err.Error()))
-	}
-	mux := http.NewServeMux()
-
-	Logger.Debug("IO iniciado ")
-	err = http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortIO), mux)
-
-	if err != nil {
-		Logger.Error("Error al conectarse con el servidor")
-	}
-}
 
 // MODULO IO
 
@@ -104,48 +118,34 @@ func IniciarServidor() {
 //2) recibo pid y tiempo
 //3) envio mensaje de finalización al Kernel, (pid, nombre y bool (1 si finalizó, 0 si no finalizó))
 
-func SolicitudEjecucionHandler(w http.ResponseWriter, r *http.Request) {
-	var solicitud globals.SolicitudIO
-
-	// Intentamos decodificar el JSON recibido en el cuerpo de la solicitud HTTP
-	if err := json.NewDecoder(r.Body).Decode(&solicitud); err != nil {
-		// En caso de error, respondemos con 400 Bad Request
-		http.Error(w, "Error al decodificar la solicitud", http.StatusBadRequest)
-		Logger.Error("Error al decodificar JSON", "error", err)
-		return
+// Handshake con el Kernel, debería llamar a un handle??
+func RealizarHandshakeInicial(){
+	handshake := globals.HandshakeInicial{
+		Nombre: globals.NombreIO,
+		IP:     globals.ClientConfig.IPIO,
+		Puerto: globals.ClientConfig.PortIO,
 	}
 
-	// Log de inicio de I/O
-	Logger.Info("Inicio de IO", "PID", solicitud.PID, "Tiempo", solicitud.Tiempo)
-
-	// Simulación del tiempo de I/O
-	time.Sleep(time.Duration(solicitud.Tiempo) * time.Millisecond)
-
-	// Log de fin de I/O
-	Logger.Info("Fin de IO", "PID", solicitud.PID)
-
-	// Notificación explícita al Kernel
-	if err := NotificarFinIO(globals.ClientConfig.IPKernel, globals.ClientConfig.PortKernel, solicitud.PID); err != nil {
-		Logger.Error("Error notificando fin de IO al Kernel", "error", err)
+	Logger.Info("Enviando handshake al Kernel...")
+	if err := EnviarHandshakeKernel(handshake); err != nil {
+		Logger.Error("Error enviando handshake", "error", err)
 	}
-	
-	// Respuesta de éxito
-	respuesta := map[string]string{"status": "OK", "message": "Operación I/O completada"}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(respuesta)
 }
 
-func EnviarHandshake(ip string, puerto int, handshake globals.Handshake) error {
+func EnviarHandshakeKernel(handshake globals.HandshakeInicial) error {
+	ipKernel := globals.ClientConfig.IPKernel
+	puertoKernel := globals.ClientConfig.PortKernel
+
 	body, err := json.Marshal(handshake)
 	if err != nil {
 		Logger.Error("error codificando handshake", "error", err)
 		return err
 	}
 
-	url := fmt.Sprintf("http://%s:%d/handshake", ip, puerto)
+	url := fmt.Sprintf("http://%s:%d/registrar-io", ipKernel, puertoKernel)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		Logger.Error("error enviando handshake", "ip", ip, "puerto", puerto, "error", err)
+		Logger.Error("error enviando handshake", "ip", ipKernel, "puerto", puertoKernel, "error", err)
 		return err
 	}
 	defer resp.Body.Close()
@@ -155,42 +155,96 @@ func EnviarHandshake(ip string, puerto int, handshake globals.Handshake) error {
 		return fmt.Errorf("respuesta no exitosa: %s", resp.Status)
 	}
 
-	Logger.Info("respuesta del servidor", "status", resp.Status)
+	Logger.Debug("respuesta del servidor", "status", resp.Status)
 	return nil
 }
 
-// Realizar Handshake con el Kernel
-func RealizarHandshake(nombre string) {
-	handshake := globals.Handshake{
-		Nombre: nombre,
-		IP:     globals.ClientConfig.IPIO,
-		Puerto: globals.ClientConfig.PortIO,
+func EscucharFinalizacionControlada(cancel context.CancelFunc) {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+
+	sig := <-sigs
+	Logger.Debug("Señal recibida", "signal", sig.String())
+
+	if !globals.HaySolicitudActiva {
+		Logger.Debug("No hay solicitud activa, finalizando sin notificar al Kernel")
+		cancel()
+		return
 	}
 
-	Logger.Info("Enviando handshake al Kernel...")
-	if err := EnviarHandshake(globals.ClientConfig.IPKernel, globals.ClientConfig.PortKernel, handshake); err != nil {
-		Logger.Error("Error enviando handshake", "error", err)
+	if err := NotificarFinIO(false); err != nil {
+		Logger.Error("Error notificando fin de IO", "error", err)
 	}
+	Logger.Debug("Finalizando IO de forma controlada")
+
+	cancel()
 }
 
-func NotificarFinIO(ip string, puerto int, pid int) error {
-	mensaje := fmt.Sprintf("IO finalizó para PID %d", pid)
-	return EnviarMensaje(ip, puerto, mensaje)
+func SolicitudEjecucionHandler(w http.ResponseWriter, r *http.Request) {
+	var solicitud globals.SolicitudIO
+	
+
+	if globals.HaySolicitudActiva {
+		http.Error(w, "Ya hay una solicitud de IO en curso", http.StatusConflict)
+		Logger.Warn("Solicitud rechazada: ya hay una solicitud activa")
+		return
+	}
+	
+	// Intentamos decodificar el JSON recibido en el cuerpo de la solicitud HTTP
+	if err := json.NewDecoder(r.Body).Decode(&solicitud); err != nil {
+		http.Error(w, "Error al decodificar la solicitud", http.StatusBadRequest)
+		Logger.Error("Error al decodificar JSON", "error", err)
+		return
+	}
+	defer r.Body.Close()
+	
+
+	// Guardamos la solicitud para poder usarla en la finalización controlada
+	globals.SolicitudGuardada = solicitud
+	globals.HaySolicitudActiva = true
+
+	// Log de inicio de I/O
+	Logger.Info(fmt.Sprintf("PID %d - Inicio de IO - Tiempo: %d", solicitud.PID, solicitud.Tiempo))
+
+	// Simulación del tiempo de I/O
+	time.Sleep(time.Duration(solicitud.Tiempo) * time.Millisecond)
+
+
+	// Log de fin de I/O
+	Logger.Info(fmt.Sprintf("PID %d - Fin de IO", solicitud.PID))
+
+	// Notificación explícita al Kernel
+	if err := NotificarFinIO(true); err != nil {
+		Logger.Error("Error notificando fin de IO al Kernel", "error", err)
+	}
+	
+	// Respuesta de éxito
+	w.WriteHeader(http.StatusOK)
 }
 
+func NotificarFinIO(finalizo bool) error {
 
-func EnviarMensaje(ip string, puerto int, mensajeTxt string) error {
-	mensaje := globals.Mensaje{Mensaje: mensajeTxt}
+	globals.MutexSolicitud.Lock()
+	defer globals.MutexSolicitud.Unlock()
+
+	mensaje := globals.RespuestaIO{
+		PID:     globals.SolicitudGuardada.PID,
+		Nombre:  globals.NombreIO,
+		Finalizo: finalizo, // true si finalizó, false si no finalizó
+	}
+
 	body, err := json.Marshal(mensaje)
 	if err != nil {
 		Logger.Error("error codificando mensaje", "error", err)
 		return err
 	}
+	ipKernel := globals.ClientConfig.IPKernel
+	puertoKernel := globals.ClientConfig.PortKernel
 
-	url := fmt.Sprintf("http://%s:%d/mensaje", ip, puerto)
+	url := fmt.Sprintf("http://%s:%d/respuesta-io", ipKernel, puertoKernel)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		Logger.Error("error enviando mensaje", "ip", ip, "puerto", puerto, "error", err)
+		Logger.Error("error enviando mensaje", "ip", ipKernel, "puerto", puertoKernel, "error", err)
 		return err
 	}
 	defer resp.Body.Close()
@@ -200,7 +254,9 @@ func EnviarMensaje(ip string, puerto int, mensajeTxt string) error {
 		return fmt.Errorf("respuesta no exitosa: %s", resp.Status)
 	}
 
-	Logger.Info("respuesta del servidor", "status", resp.Status)
+	globals.HaySolicitudActiva = false
+	globals.SolicitudGuardada = globals.SolicitudIO{}
+
+	Logger.Debug("respuesta del servidor", "status", resp.Status)
 	return nil
 }
-
