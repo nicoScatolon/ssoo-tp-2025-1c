@@ -31,7 +31,7 @@ func IniciarServidor() {
 	srv := &http.Server{
 		Addr: fmt.Sprintf(":%d", globals.ClientConfig.PortIO),
 	}
-
+	RealizarHandshakeInicial()
 	// Iniciar servidor en una goroutine
 	go func() {
 		Logger.Debug("IO escuchando en el puerto", "puerto", globals.ClientConfig.PortIO)

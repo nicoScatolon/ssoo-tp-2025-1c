@@ -105,6 +105,10 @@ type MensajeIO struct {
 	Dispositivo string `json:"dispositivo"`
 	FinIo       bool   `json:"finio"`
 }
+type SolicitudIO struct {
+	PID    int `json:"pid"`
+	Tiempo int `json:"tiempo"`
+}
 
 // ---------------VARIABLES---------------
 var (
@@ -127,7 +131,7 @@ var (
 var (
 	ProcesoABlocked = make(chan int) // PID de procesos que pasan a BLOCKED
 	FinDeIO         = make(chan int) // PID de procesos que finalizan IO
-	IODisponible    = make(chan MensajeIO)
+	IODisponible    = make(chan MensajeIO, 10)
 )
 var FinDump = make(chan int)
 
@@ -1089,14 +1093,6 @@ func RegistrarModulo(nombre string, ip string, puerto int) {
 		PIDActual: -1,
 	}
 	modulosIO[nombre] = append(modulosIO[nombre], nuevoDispositivo)
-
-	mensaje := MensajeIO{
-		Pid:         -1,
-		Dispositivo: nombre,
-		FinIo:       false,
-	}
-
-	IODisponible <- mensaje
 	Logger.Debug(fmt.Sprintf("Dispositivo IO registrado: %s (%s:%d)", nombre, ip, puerto))
 }
 
@@ -1112,7 +1108,9 @@ func Existe(nombre string) bool {
 func ObtenerDisponible(nombre string) *DispositivoIO {
 	mutexIO.Lock()
 	defer mutexIO.Unlock()
+	Logger.Debug(fmt.Sprintf("Buscando IO disponible: %s. modulosIO tiene: %v", nombre, modulosIO))
 	lista, ok := modulosIO[nombre]
+	Logger.Debug(fmt.Sprintf("Dispositivos IO disponibles para %s: %+v", nombre, lista))
 	if !ok {
 		Logger.Warn(fmt.Sprintf("No se encontro modulo IO con nombre: %s", nombre))
 		return nil
@@ -1238,7 +1236,6 @@ func RespuestaIO(w http.ResponseWriter, r *http.Request) {
 		Logger.Debug(fmt.Sprintf("Desconexion de IO %d", mensaje.Pid))
 	}
 
-	Logger.Debug(fmt.Sprintf("Desconexion de IO %d", mensaje.Pid))
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
 }
@@ -1258,29 +1255,22 @@ func RecibirHandshakeIo(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("Handshake OK"))
 }
-func EnviarPedidoIO(nombre string, pid int, duracion int) {
-	io := ObtenerDisponible(nombre)
-	if io == nil {
-		Logger.Error("Error: modulo IO no encontrado")
-		return
-	}
+func EnviarPedidoIO(io *DispositivoIO, pid int, duracion int) {
 
-	data := ProcesoIo{Pid: pid, Duracion: duracion}
-	body, err := json.Marshal(data)
-	if err != nil {
-		Logger.Error(fmt.Sprintf("Error al serializar pedido IO: %v", err))
-		return
-	}
+	body, _ := json.Marshal(map[string]int{
+		"pid":    pid,
+		"tiempo": duracion,
+	})
 
 	url := fmt.Sprintf("http://%s:%d/solicitar-io", io.IP, io.Puerto)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		Logger.Error(fmt.Sprintf("Error al enviar al modulo IO (%s): %s\n", nombre, err))
+		Logger.Error(fmt.Sprintf("Error al enviar al modulo IO (%s): %s\n", io.Nombre, err))
 		return
 	}
 	defer resp.Body.Close()
 
-	Logger.Debug(fmt.Sprintf("Pedido IO enviado a %s: PID=%d, Duracion=%dms\n", nombre, pid, duracion))
+	Logger.Debug(fmt.Sprintf("Pedido IO enviado a %s: PID=%d, Duracion=%dms\n", io.Nombre, pid, duracion))
 }
 
 // ------------------HTTP CPU------------------
@@ -1527,8 +1517,12 @@ func EXIT() {
 
 	LoguearMetricas(&proceso.Pcb)
 
-	Logger.Debug(fmt.Sprintf("Liberando CPU asociada al proceso (<PID:%d>)", pid))
-	LiberarCPUConPID(pid)
+	cpuProceso := ObtenerCpuConPID(pid)
+	if cpuProceso.Ocupada {
+		Logger.Debug(fmt.Sprintf("Liberando CPU asociada al proceso (<PID:%d>)", pid))
+		LiberarCPUConPID(pid)
+	}
+
 	select {
 	case NotificarLargoPlazo <- struct{}{}:
 		Logger.Debug("Se notifico que hay memoria disponible")
@@ -1562,10 +1556,10 @@ func DUMP_MEMORY() {
 }
 
 func IO(nombreIO string, duracionMs int) {
-	Logger.Debug(fmt.Sprintf("Entrando a IO con nombre: %s y duración: %d", nombreIO, duracionMs))
 
 	pid := ColaIO.DesencolarPID()
 	ColaIO.mutexColaPID.Unlock()
+	Logger.Debug(fmt.Sprintf("Entrando a IO con nombre: %s y duración: %d", nombreIO, duracionMs))
 
 	if !Existe(nombreIO) {
 		Logger.Error(fmt.Sprintf("IO %s no existe. Enviando proceso a EXIT.\n", nombreIO))
@@ -1581,11 +1575,16 @@ func IO(nombreIO string, duracionMs int) {
 	}
 
 	proceso := ColasEstados[ESTADO_EXECUTE].BuscarYRemover(pid)
+
 	duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
 	ActualizarMetricas(&proceso.Pcb, ESTADO_EXECUTE, int(duracion.Milliseconds()))
 
 	ColasEstados[ESTADO_BLOCKED].Encolar(proceso)
 	Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado EXEC al estado BLOCKED", proceso.Pcb.Pid))
+
+	Logger.Debug(fmt.Sprintf("Liberando CPU asociada al proceso (<PID:%d>)", pid))
+	LiberarCPUConPID(pid)
+
 	select {
 	case ProcesoABlocked <- proceso.Pcb.Pid:
 		Logger.Debug("Se informo que hay un nuevo proceso bloqueado por IO")
@@ -1595,13 +1594,13 @@ func IO(nombreIO string, duracionMs int) {
 
 	io := ObtenerDisponible(nombreIO)
 
-	if io == nil {
-		Logger.Debug(fmt.Sprintf("IO %s ocupado. Bloqueando proceso en la cola de IO <%s>.\n", nombreIO, nombreIO))
-		AgregarABloqueados(procesoIO)
-	} else {
+	if io != nil {
 		Logger.Info(fmt.Sprintf("## (<PID%d>) - Bloqueado por IO: <%s>", procesoIO.Pid, procesoIO.NombreIO))
 		Ocupar(nombreIO, procesoIO)
-		EnviarPedidoIO(nombreIO, procesoIO.Pid, procesoIO.Duracion)
+		EnviarPedidoIO(io, procesoIO.Pid, procesoIO.Duracion)
+	} else {
+		Logger.Debug(fmt.Sprintf("IO %s ocupado. Bloqueando proceso en la cola de IO <%s>.\n", nombreIO, nombreIO))
+		AgregarABloqueados(procesoIO)
 	}
 
 	go func() {
@@ -1612,8 +1611,9 @@ func IO(nombreIO string, duracionMs int) {
 					Liberar(mensaje.Pid)
 				}
 				siguienteProceso := ObtenerSiguienteBloqueado(mensaje.Dispositivo)
+				io := ObtenerDisponible(mensaje.Dispositivo)
 				if siguienteProceso != nil {
-					EnviarPedidoIO(mensaje.Dispositivo, siguienteProceso.Pid, siguienteProceso.Duracion)
+					EnviarPedidoIO(io, siguienteProceso.Pid, siguienteProceso.Duracion)
 					Ocupar(mensaje.Dispositivo, siguienteProceso)
 					Logger.Debug(fmt.Sprintf("Enviando proceso %d al IO %s.\n", siguienteProceso.Pid, mensaje.Dispositivo))
 				} else {

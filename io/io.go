@@ -22,13 +22,12 @@ func main() {
 		log.Fatalf("No se pudo cargar la configuracion: %s", err)
 	}
 
-	utils.ConfigurarLogger()
-	utils.IniciarServidor()
-
-	utils.RealizarHandshakeInicial()
+	//utils.RealizarHandshakeInicial()
 
 	// Registrar la función para manejar la ruta "/solicitar-io"
 	http.HandleFunc("/solicitar-io", utils.SolicitudEjecucionHandler)
+	utils.ConfigurarLogger()
+	utils.IniciarServidor()
 
 	//utils.IniciarServidor()
 }
