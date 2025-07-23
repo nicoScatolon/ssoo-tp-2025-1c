@@ -26,7 +26,7 @@ func main() {
 
 	mux.HandleFunc("/dispatch", utils.HandleDispatch)
 	mux.HandleFunc("/continuar", utils.HandleContinuar)
-	mux.HandleFunc("/interrupt", utils.HandleInterrupt)
+	mux.HandleFunc("/check-interrupt", utils.HandleInterrupt)
 
 	utils.RealizarHandshake(identificadorCPU)
 

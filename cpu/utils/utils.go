@@ -29,18 +29,19 @@ func IniciarConfiguracionCPU(identificadorCPU string) {
 	globals.ConfigCPU = &globals.Config{}
 
 	configFile, err := os.Open("./configsCPU/config.json")
-	ConfigurarLogger(identificadorCPU)
 	if err != nil {
-		Logger.Error("Error al abrir el archivo de configuración", "error", err)
+		fmt.Println("Error al abrir config:", err) // Usá fmt si Logger no está disponible aún
 		panic(err)
 	}
 	defer configFile.Close()
 
 	jsonParser := json.NewDecoder(configFile)
 	if err := jsonParser.Decode(globals.ConfigCPU); err != nil {
-		Logger.Error("Error al decodificar el archivo de configuración", "error", err)
+		fmt.Println("Error al parsear config:", err)
 		panic(err)
 	}
+
+	ConfigurarLogger(identificadorCPU)
 }
 
 // Handshake inicial
@@ -99,8 +100,7 @@ func ConfigurarLogger(identificador string) {
 		Logger.Error("No se pudo abrir el archivo de log", "archivo", nombreArchivo, "error", err)
 		panic(err)
 	}
-
-	logLevel := slog.LevelInfo
+	var logLevel slog.Level
 	switch globals.ConfigCPU.LogLevel {
 	case "DEBUG":
 		logLevel = slog.LevelDebug
@@ -169,8 +169,8 @@ func HandleInterrupt(w http.ResponseWriter, r *http.Request) {
 
 func HandleContinuar(w http.ResponseWriter, r *http.Request) {
 	var datos struct {
-		PID    int    `json:"pid"`
-		Motivo string `json:"motivo"`
+		PID int `json:"pid"`
+		//Motivo string `json:"motivo"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&datos); err != nil {
@@ -178,14 +178,14 @@ func HandleContinuar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	Logger.Debug("Recibido CONTINUAR", "pid", datos.PID, "motivo", datos.Motivo)
+	Logger.Debug("Recibido CONTINUAR", "pid", datos.PID)
 
 	globals.CanalesMutex.Lock()
 	canal, existe := globals.CanalesContinuar[datos.PID]
 	globals.CanalesMutex.Unlock()
 
 	if existe {
-		canal <- datos.Motivo // desbloquear canal
+		canal <- datos.PID // desbloquear canal
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("OK"))
 	} else {
@@ -227,18 +227,30 @@ func ObtenerInstruccion(ctx globals.ContextoEjecucion) ([]string, error) {
 
 	LimpiarTLB()
 	LimpiarCache()
-	var instruccion string
-	json.NewDecoder(resp.Body).Decode(&instruccion)
+	var respuesta struct {
+		Instruccion string `json:"instruccion"`
+	}
+	json.NewDecoder(resp.Body).Decode(&respuesta)
 	Logger.Info(fmt.Sprintf("## PID: %d - FETCH - Program Counter: %d", ctx.PID, ctx.PC))
-	Logger.Debug("Instrucción obtenida", "instruccion", instruccion)
+	Logger.Debug("Instruccion obtenida", "instruccion", respuesta)
 
-	return strings.Fields(instruccion), nil
+	return strings.Fields(respuesta.Instruccion), nil
 }
 
 // Execute
 func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
+	if len(instr) == 0 {
+		Logger.Error("Instruccion vacia recibida", "pid", ctx.PID, "pc", ctx.PC)
+		return
+	}
+
 	decode := DecodificarInstruccion(instr[0])
-	Logger.Info(fmt.Sprintf("## PID: %d - Ejecutando: %s - %v", ctx.PID, instr[0], instr[1:]))
+
+	if len(instr) > 1 {
+		Logger.Info(fmt.Sprintf("## PID: %d - Ejecutando: %s - %s", ctx.PID, instr[0], strings.Join(instr[1:], " ")))
+	} else {
+		Logger.Info(fmt.Sprintf("## PID: %d - Ejecutando: %s", ctx.PID, instr[0]))
+	}
 
 	switch decode {
 	case "noop":
@@ -272,14 +284,16 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 		}
 
 	case "syscall":
+
 		LimpiarTLB()
 		LimpiarCache()
+
 		EnviarSyscallAlKernelYEsperar(*ctx, instr)
 
 		Logger.Debug("Syscall ejecutada, proceso detenido", "pid", ctx.PID)
 		return
 	case "invalida":
-		Logger.Warn("Instrucción desconocida", "tipo", instr[0])
+		Logger.Warn("Instruccion desconocida", "tipo", instr[0])
 	}
 }
 
@@ -294,7 +308,7 @@ func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int,
 		} else {
 			marco, offset, err := TraducirDireccion(ctx.PID, pagina, offset) //pasa el pid y la DL
 			if err != nil {
-				Logger.Error("Error en traducción MMU ", "error", err)
+				Logger.Error("Error en traduccion MMU ", "error", err)
 				return
 			}
 
@@ -313,7 +327,7 @@ func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int,
 	} else {
 		marco, offset, err := TraducirDireccion(ctx.PID, pagina, offset) //pasa el pid y la DL
 		if err != nil {
-			Logger.Error("Error en traducción MMU ", "error", err)
+			Logger.Error("Error en traduccion MMU ", "error", err)
 			return
 		}
 		for i := 0; i < len(instr[2]); i++ {
@@ -328,7 +342,7 @@ func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int,
 		}
 	}
 
-	Logger.Info(fmt.Sprintf("PID: %d - Acción: LEER - Dirección Física: %d %d - Valor: %s", ctx.PID, marco, offset, contenido))
+	Logger.Info(fmt.Sprintf("PID: %d - Accion: LEER - Direccion Fisica: %d %d - Valor: %s", ctx.PID, marco, offset, contenido))
 	fmt.Printf("PID %d: Resultado de READ: %s\n", ctx.PID, string(contenido))
 	ctx.PC++
 }
@@ -405,38 +419,66 @@ func EnviarSyscallAlKernelYEsperar(ctx globals.ContextoEjecucion, instr []string
 
 	// Registrar canal de espera por PID
 	globals.CanalesMutex.Lock()
-	canal := make(chan string)
+	canal := make(chan int)
 	globals.CanalesContinuar[ctx.PID] = canal
 	globals.CanalesMutex.Unlock()
 
-	cantidad, err := strconv.Atoi(instr[2])
-	if err != nil {
-		Logger.Error("Error al convertir instr[2] a int", "valor", instr[2], "error", err)
-		return
+	var args1 string
+	var args2 int
+
+	switch instr[0] {
+	case "INIT_PROC", "IO":
+		if len(instr) < 3 {
+			Logger.Error("Syscall con argumentos insuficientes", "instr", instr)
+			return
+		}
+		args1 = instr[1]
+		var err error
+		args2, err = strconv.Atoi(instr[2])
+		if err != nil {
+			Logger.Error("Error al convertir argumento a entero", "instr", instr, "error", err)
+			return
+		}
+
+	case "DUMP_MEMORY":
+		// No necesita argumentos extra
+		args1 = ""
+		args2 = 0
+
+	case "EXIT":
+		// No tiene argumentos
+		args1 = ""
+		args2 = 0
+
+	default:
+		Logger.Warn("Syscall desconocida", "tipo", instr[0])
+		args1 = ""
+		args2 = 0
 	}
 
-	// Enviar syscall al Kernel
+	Logger.Debug(fmt.Sprintf("Argumento 1: %s, Argumento 2: %d", args1, args2))
+
 	body := map[string]interface{}{
 		"pid":    ctx.PID,
 		"pc":     ctx.PC,
 		"motivo": motivoFinal,
-		"args1":  instr[1],
-		"args2":  cantidad,
+		"args1":  args1,
+		"args2":  args2,
 	}
 	jsonBody, _ := json.Marshal(body)
-	resp, err := http.Post(fmt.Sprintf("http://%s:%d/resultado", globals.ConfigCPU.IPKernel, globals.ConfigCPU.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
+	resp, err := http.Post(fmt.Sprintf("http://%s:%d/resultado-cpu", globals.ConfigCPU.IPKernel, globals.ConfigCPU.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
 	if err != nil {
 		Logger.Error("Error enviando syscall al Kernel", "error", err)
 		return
 	}
 	resp.Body.Close()
 
-	Logger.Debug("Esperando confirmación de Kernel para continuar", "pid", ctx.PID)
+	Logger.Debug("Esperando confirmacion de Kernel para continuar", "pid", ctx.PID)
 
 	// Espera bloqueante hasta que el Kernel responda con /continuar
 	<-canal
 
-	Logger.Debug("Syscall finalizada", "pid", ctx.PID, "motivo", motivoFinal)
+	Logger.Debug("Syscall finalizada", "pid", ctx.PID)
 
 	// Limpiar canal
 	globals.CanalesMutex.Lock()
@@ -470,7 +512,7 @@ func NotificarInterruptAlKernel(ctx globals.ContextoEjecucion, instr []string, m
 		"args2": 0,
 	}
 	jsonBody, _ := json.Marshal(body)
-	resp, err := http.Post(fmt.Sprintf("http://%s:%d/resultado", globals.ConfigCPU.IPKernel, globals.ConfigCPU.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
+	resp, err := http.Post(fmt.Sprintf("http://%s:%d/resultado-cpu", globals.ConfigCPU.IPKernel, globals.ConfigCPU.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
 	if err != nil {
 		Logger.Error("Error notificando al Kernel", "error", err)
 		return

@@ -2,31 +2,24 @@ package utils
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"log/slog"
 	"net/http"
 	"os"
-	"time"
-	"log/slog"
 	"os/signal"
 	"syscall"
-	"log"
-	"context"
+	"time"
 
 	"github.com/sisoputnfrba/tp-golang/io/globals"
 )
 
 // CONFIGURACION
-//INICIAR MODULO
+// INICIAR MODULO
 func IniciarServidor() {
-	globals.ClientConfig = &globals.Config{}
-	err := IniciarConfiguracion()
-	if err != nil {
-		log.Fatalf("No se pudo cargar la configuración: %s", err)
-	}
-	ConfigurarLogger()
-
 	// Crear contexto cancelable
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -56,7 +49,6 @@ func IniciarServidor() {
 	}
 }
 
-
 func IniciarConfiguracion() error {
 	configFile, err := os.Open("configsIO/config.json")
 	if err != nil {
@@ -71,7 +63,7 @@ func IniciarConfiguracion() error {
 	return nil
 }
 
-//LOGGER
+// LOGGER
 var Logger *slog.Logger
 
 func ConfigurarLogger() {
@@ -87,7 +79,7 @@ func ConfigurarLogger() {
 		log.Fatalf("No se pudo abrir el archivo de log: %v", err)
 		panic(err)
 	}
-	
+
 	logLevel := slog.LevelInfo
 	switch globals.ClientConfig.LogLevel {
 	case "DEBUG":
@@ -111,7 +103,6 @@ func ConfigurarLogger() {
 	Logger.Debug("Logger de IO iniciado correctamente")
 }
 
-
 // MODULO IO
 
 //1) envio nombre, ip y puerto del IO al Kernel
@@ -119,7 +110,7 @@ func ConfigurarLogger() {
 //3) envio mensaje de finalización al Kernel, (pid, nombre y bool (1 si finalizó, 0 si no finalizó))
 
 // Handshake con el Kernel, debería llamar a un handle??
-func RealizarHandshakeInicial(){
+func RealizarHandshakeInicial() {
 	handshake := globals.HandshakeInicial{
 		Nombre: globals.NombreIO,
 		IP:     globals.ClientConfig.IPIO,
@@ -164,7 +155,7 @@ func EscucharFinalizacionControlada(cancel context.CancelFunc) {
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 
 	sig := <-sigs
-	Logger.Debug("Señal recibida", "signal", sig.String())
+	Logger.Debug("Senial recibida", "signal", sig.String())
 
 	if !globals.HaySolicitudActiva {
 		Logger.Debug("No hay solicitud activa, finalizando sin notificar al Kernel")
@@ -182,14 +173,13 @@ func EscucharFinalizacionControlada(cancel context.CancelFunc) {
 
 func SolicitudEjecucionHandler(w http.ResponseWriter, r *http.Request) {
 	var solicitud globals.SolicitudIO
-	
 
 	if globals.HaySolicitudActiva {
 		http.Error(w, "Ya hay una solicitud de IO en curso", http.StatusConflict)
 		Logger.Warn("Solicitud rechazada: ya hay una solicitud activa")
 		return
 	}
-	
+
 	// Intentamos decodificar el JSON recibido en el cuerpo de la solicitud HTTP
 	if err := json.NewDecoder(r.Body).Decode(&solicitud); err != nil {
 		http.Error(w, "Error al decodificar la solicitud", http.StatusBadRequest)
@@ -197,7 +187,6 @@ func SolicitudEjecucionHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer r.Body.Close()
-	
 
 	// Guardamos la solicitud para poder usarla en la finalización controlada
 	globals.SolicitudGuardada = solicitud
@@ -209,7 +198,6 @@ func SolicitudEjecucionHandler(w http.ResponseWriter, r *http.Request) {
 	// Simulación del tiempo de I/O
 	time.Sleep(time.Duration(solicitud.Tiempo) * time.Millisecond)
 
-
 	// Log de fin de I/O
 	Logger.Info(fmt.Sprintf("PID %d - Fin de IO", solicitud.PID))
 
@@ -217,7 +205,7 @@ func SolicitudEjecucionHandler(w http.ResponseWriter, r *http.Request) {
 	if err := NotificarFinIO(true); err != nil {
 		Logger.Error("Error notificando fin de IO al Kernel", "error", err)
 	}
-	
+
 	// Respuesta de éxito
 	w.WriteHeader(http.StatusOK)
 }
@@ -228,8 +216,8 @@ func NotificarFinIO(finalizo bool) error {
 	defer globals.MutexSolicitud.Unlock()
 
 	mensaje := globals.RespuestaIO{
-		PID:     globals.SolicitudGuardada.PID,
-		Nombre:  globals.NombreIO,
+		PID:      globals.SolicitudGuardada.PID,
+		Nombre:   globals.NombreIO,
 		Finalizo: finalizo, // true si finalizó, false si no finalizó
 	}
 

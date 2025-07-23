@@ -16,10 +16,19 @@ func main() {
 	}
 	globals.NombreIO = os.Args[1]
 
-	// Registrar la función para manejar la ruta "/solicitar-io"
-	http.HandleFunc("/solicitar-io", utils.SolicitudEjecucionHandler)
-	
+	globals.ClientConfig = &globals.Config{}
+	err := utils.IniciarConfiguracion()
+	if err != nil {
+		log.Fatalf("No se pudo cargar la configuracion: %s", err)
+	}
+
+	utils.ConfigurarLogger()
 	utils.IniciarServidor()
 
 	utils.RealizarHandshakeInicial()
+
+	// Registrar la función para manejar la ruta "/solicitar-io"
+	http.HandleFunc("/solicitar-io", utils.SolicitudEjecucionHandler)
+
+	//utils.IniciarServidor()
 }

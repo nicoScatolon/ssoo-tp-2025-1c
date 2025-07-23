@@ -8,7 +8,7 @@ import (
 
 func main() {
 	// Inicializar Configuracion
-	utils.IniciarServidor()
+
 	//utils.ConfigurarLogger()
 
 	// Solicitudes de Kernel
@@ -37,4 +37,6 @@ func main() {
 
 	//Finalizar Proceso (Kernel)
 	http.HandleFunc("/finalizar-proceso", utils.FinalizarProceso)
+
+	utils.IniciarServidor()
 }

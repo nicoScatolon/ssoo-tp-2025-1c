@@ -97,8 +97,8 @@ type ResultadoCPU struct {
 	Pid        int    `json:"pid"`
 	Pc         int    `json:"pc"`
 	Motivo     string `json:"motivo"`
-	Argumento1 string `json:"argumento1"`
-	Argumento2 int    `json:"argumento2"`
+	Argumento1 string `json:"args1"`
+	Argumento2 int    `json:"args2"`
 }
 type MensajeIO struct {
 	Pid         int    `json:"pid"`
@@ -112,7 +112,7 @@ var (
 	mutexIO   sync.Mutex
 )
 var (
-	nextPID  = 0
+	nextPID  = -1
 	pidMutex sync.Mutex
 )
 var (
@@ -209,7 +209,7 @@ func InicializarLargoPlazo() {
 	InitColas()
 	ProcesoInicial()
 	go func() {
-		fmt.Print("Presione Enter") // No tenemos que loggear esto, sino que lo muestre por consola
+		fmt.Print("Presione Enter\n") // No tenemos que loggear esto, sino que lo muestre por consola
 		bufio.NewReader(os.Stdin).ReadBytes('\n')
 		IniciarLargoPlazoChan <- struct{}{}
 		Logger.Debug("Mensaje enviado (chan) para inicializar plan. largo plazo")
@@ -684,7 +684,7 @@ func ProcesarResultadoCPU(resultado ResultadoCPU) {
 	Cpu := ObtenerCpuConPID(resultado.Pid)
 	switch resultado.Motivo {
 	case "Fin de proceso":
-		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <IO>", resultado.Pid))
+		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <EXIT>", resultado.Pid))
 		ColaExit.mutexColaPID.Lock()
 		ColaExit.EncolarPID(resultado.Pid)
 		EXIT()
@@ -693,6 +693,7 @@ func ProcesarResultadoCPU(resultado ResultadoCPU) {
 		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <IO>", resultado.Pid))
 		ColaIO.mutexColaPID.Lock()
 		ColaIO.EncolarPID(resultado.Pid)
+		//Aca se corta
 		IO(resultado.Argumento1, resultado.Argumento2)
 		EnviarAContinuarCPU(Cpu, resultado.Pid)
 	case "Dump memory":
@@ -1096,7 +1097,7 @@ func RegistrarModulo(nombre string, ip string, puerto int) {
 	}
 
 	IODisponible <- mensaje
-	Logger.Debug(fmt.Sprintf("Dispositivo IO registrado: %s (%s:%d)\n", nombre, ip, puerto))
+	Logger.Debug(fmt.Sprintf("Dispositivo IO registrado: %s (%s:%d)", nombre, ip, puerto))
 }
 
 // verifica si un módulo IO está registrado
@@ -1370,6 +1371,10 @@ func RegistrarCPU(id string, ip string, puerto int) {
 	cpuMutex.Lock()
 	defer cpuMutex.Unlock()
 	cpusConectadas[id] = &CPU{ID: id, IP: ip, Puerto: puerto, Ocupada: false, PIDActual: -1}
+	select {
+	case CpuLibreChan <- struct{}{}:
+	default:
+	}
 }
 func HayCPULibre() bool {
 	cpuMutex.Lock()
@@ -1381,6 +1386,7 @@ func HayCPULibre() bool {
 	}
 	return false
 }
+
 func ObtenerCPULibre(pid int) *CPU {
 	cpuMutex.Lock()
 	defer cpuMutex.Unlock()
@@ -1532,7 +1538,7 @@ func EXIT() {
 }
 func DUMP_MEMORY() {
 	pid := ColaDumpMemory.DesencolarPID()
-	ColaDumpMemory.mutexColaPID.Lock()
+	ColaDumpMemory.mutexColaPID.Unlock()
 
 	proceso := ColasEstados[ESTADO_EXECUTE].BuscarYRemover(pid)
 	duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
@@ -1556,6 +1562,8 @@ func DUMP_MEMORY() {
 }
 
 func IO(nombreIO string, duracionMs int) {
+	Logger.Debug(fmt.Sprintf("Entrando a IO con nombre: %s y duración: %d", nombreIO, duracionMs))
+
 	pid := ColaIO.DesencolarPID()
 	ColaIO.mutexColaPID.Unlock()
 

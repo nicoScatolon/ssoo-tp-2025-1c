@@ -3,7 +3,6 @@ package globals
 import (
 	"sync"
 	"time"
-
 )
 
 // Config contiene la configuración del módulo CPU
@@ -50,15 +49,15 @@ type Instruccion struct {
 }
 
 type EntradaTLB struct {
-	Marco     int
-	Timestamp time.Time //para LRU
-	TiempoDeCarga time.Time  // para FIFO
+	Marco         int
+	Timestamp     time.Time //para LRU
+	TiempoDeCarga time.Time // para FIFO
 }
 
 type EntradaCache struct {
 	Contenido  []byte
 	Modificado bool
-	Uso bool // Bit de uso para el algoritmo de reemplazo
+	Uso        bool // Bit de uso para el algoritmo de reemplazo
 }
 
 type PeticionMarco struct {
@@ -66,19 +65,17 @@ type PeticionMarco struct {
 	Indices []int `json:"indices"`
 }
 
-
 // Vectores y maps globales
-var TLB = make(map[int]*EntradaTLB) // clave: número de página
-var Cache = make(map[int]*EntradaCache) // clave: número de página
-var CanalesContinuar = make(map[int]chan string) // PID → canal (con motivo)
+var TLB = make(map[int]*EntradaTLB)           // clave: número de página
+var Cache = make(map[int]*EntradaCache)       // clave: número de página
+var CanalesContinuar = make(map[int]chan int) // PID → canal (con motivo)
 var Interrupciones = make(map[int]chan struct{})
 
-//Estas deberían llevar mutex??
+// Estas deberían llevar mutex??
 var OrdenCache []int
 var PunteroClock int
 
-
-//MUTEX para evitar condiciones de carrera
+// MUTEX para evitar condiciones de carrera
 var TLBMutex sync.Mutex
 var CacheMutex sync.Mutex
 var CanalesMutex sync.Mutex
