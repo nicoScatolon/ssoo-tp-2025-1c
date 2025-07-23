@@ -24,11 +24,13 @@ func main() {
 
 	mux := http.NewServeMux()
 
-	http.HandleFunc("/dispatch", utils.HandleDispatch)
+	mux.HandleFunc("/dispatch", utils.HandleDispatch)
 	mux.HandleFunc("/continuar", utils.HandleContinuar)
 	mux.HandleFunc("/interrupt", utils.HandleInterrupt)
 
 	utils.RealizarHandshake(identificadorCPU)
 
 	utils.LevantarServidorHTTP(puerto, mux)
+
+	select {}
 }

@@ -1671,14 +1671,11 @@ func IniciarServidor() {
 		panic("Abortando por error de configuracion")
 	}
 	InitLogger()
-	IniciarKernel()
 	Logger.Debug("Kernel iniciado")
-
-	mux := http.NewServeMux()
+	IniciarKernel()
 
 	go func() {
-		if err :=
-			http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortKernel), mux); err != nil { // Funcion bloqueante, espera indefinidamente hasta que reciba un mensaje
+		if err := http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortKernel), nil); err != nil {
 			Logger.Error(fmt.Sprintf("Error al iniciar servidor HTTP: %s", err.Error()))
 			panic("Abortando por error al inicializar servidor")
 		}

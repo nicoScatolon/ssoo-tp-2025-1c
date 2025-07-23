@@ -10,9 +10,9 @@ func main() {
 	// Inicializar Configuracion
 	utils.IniciarServidor()
 	//utils.ConfigurarLogger()
-	
+
 	// Solicitudes de Kernel
-	http.HandleFunc("POST /inicializar-proceso-en-memoria", utils.InicializarProceso)
+	http.HandleFunc("/inicializar-proceso", utils.InicializarProceso)
 
 	//Instrucciones (CPU)
 	http.HandleFunc("/pedir-instruccion", utils.RecibirSolicitudDeIntruccionDeCPU)
@@ -29,11 +29,11 @@ func main() {
 	http.HandleFunc("/escribir-pagina-completa", utils.EscribirPagina)
 
 	//Memoria SWAP (kernel)
-	http.HandleFunc("/suspender-proceso", utils.SuspenderProceso) 
+	http.HandleFunc("/suspender-proceso", utils.SuspenderProceso)
 	http.HandleFunc("/des-suspender-proceso", utils.DesSuspenderProceso)
 
 	//Archivo DUMP (Kernel)
-	http.HandleFunc("/realizar-dump", utils.MemoryDump) 
+	http.HandleFunc("/realizar-dump", utils.MemoryDump)
 
 	//Finalizar Proceso (Kernel)
 	http.HandleFunc("/finalizar-proceso", utils.FinalizarProceso)
