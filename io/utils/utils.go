@@ -29,8 +29,10 @@ func IniciarServidor() {
 
 	// Crear y configurar servidor HTTP
 	srv := &http.Server{
-		Addr: fmt.Sprintf(":%d", globals.ClientConfig.PortIO),
+		Addr:    fmt.Sprintf(":%d", globals.ClientConfig.PortIO),
+		Handler: http.DefaultServeMux, // Usa el DefaultServeMux donde ya registraste rutas
 	}
+
 	RealizarHandshakeInicial()
 	// Iniciar servidor en una goroutine
 	go func() {
@@ -43,9 +45,13 @@ func IniciarServidor() {
 	// Esperar cancelación (por señal)
 	<-ctx.Done()
 
-	Logger.Info("Apagando servidor HTTP...")
-	if err := srv.Shutdown(context.Background()); err != nil {
+	ctxTimeout, cancelTimeout := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelTimeout()
+
+	if err := srv.Shutdown(ctxTimeout); err != nil {
 		Logger.Error("Error al cerrar el servidor HTTP:", "error", err.Error())
+	} else {
+		Logger.Info("Shutdown finalizado correctamente. Proceso IO terminado.")
 	}
 }
 

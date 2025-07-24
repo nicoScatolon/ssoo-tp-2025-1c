@@ -289,6 +289,7 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 		LimpiarCache()
 
 		EnviarSyscallAlKernelYEsperar(*ctx, instr)
+		ctx.PC++ // Avanzar PC después de recibir confirmación
 
 		Logger.Debug("Syscall ejecutada, proceso detenido", "pid", ctx.PID)
 		return
@@ -477,6 +478,8 @@ func EnviarSyscallAlKernelYEsperar(ctx globals.ContextoEjecucion, instr []string
 
 	// Espera bloqueante hasta que el Kernel responda con /continuar
 	<-canal
+
+	// ctx.PC++ // Avanzar PC después de recibir confirmación
 
 	Logger.Debug("Syscall finalizada", "pid", ctx.PID)
 
