@@ -13,5 +13,6 @@
     "log_level":"DEBUG",
     "page_size": 64,
     "entries_per_page": 4,
-    "number_of_levels": 5
+    "number_of_levels": 5,
+    "noop_delay": 100
 }

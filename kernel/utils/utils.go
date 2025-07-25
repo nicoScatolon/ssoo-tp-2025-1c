@@ -739,23 +739,23 @@ func ProcesarResultadoCPU(resultado ResultadoCPU) {
 		ColaExit.mutexColaPID.Lock()
 		ColaExit.EncolarPID(resultado.Pid)
 		EXIT()
-		EnviarAContinuarCPU(Cpu, resultado.Pid)
+		EnviarAContinuarCPU(Cpu, resultado.Pid, true)
 	case "Interrupcion":
 		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <IO>", resultado.Pid))
 		ColaIO.mutexColaPID.Lock()
 		ColaIO.EncolarPID(resultado.Pid)
 		IO(resultado.Argumento1, resultado.Argumento2)
-		EnviarAContinuarCPU(Cpu, resultado.Pid)
+		EnviarAContinuarCPU(Cpu, resultado.Pid, false)
 	case "Dump memory":
 		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <DUMP_MEMORY>", resultado.Pid))
 		ColaDumpMemory.mutexColaPID.Lock()
 		ColaDumpMemory.EncolarPID(resultado.Pid)
 		DUMP_MEMORY()
-		//EnviarAContinuarCPU(Cpu, resultado.Pid)
+		//EnviarAContinuarCPU(Cpu, resultado.Pid, "")
 	case "Iniciar proceso":
 		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <INIT_PROC>", resultado.Pid))
 		INIT_PROC(resultado.Argumento1, resultado.Argumento2)
-		EnviarAContinuarCPU(Cpu, resultado.Pid)
+		EnviarAContinuarCPU(Cpu, resultado.Pid, false)
 	case "Replanificacion":
 		Logger.Debug(fmt.Sprintf("Se detecto motivo para PID %d: Replanificacion", resultado.Pid))
 		// Implementar más adelante
@@ -1395,10 +1395,16 @@ func CheckInterrut(cpu *CPU, pid int) {
 	defer resp.Body.Close()
 	Logger.Debug(fmt.Sprintf("Interrumpicion del proceso %d enviado a CPU %s\n", pid, cpu.ID))
 }
-func EnviarAContinuarCPU(cpu *CPU, pid int) {
-	body, _ := json.Marshal(map[string]int{
-		"pid": pid,
-	})
+func EnviarAContinuarCPU(cpu *CPU, pid int, findeproceso bool) {
+	var data struct {
+		PID          int  `json:"pid"`
+		FinDeProceso bool `json:"findeproceso"`
+	}
+	body, err := json.Marshal(data)
+	if err != nil {
+		Logger.Error(fmt.Sprintf("Error al serializar JSON: %s", err))
+		return
+	}
 	url := fmt.Sprintf("http://%s:%d/continuar", cpu.IP, cpu.Puerto)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
@@ -1575,7 +1581,7 @@ func DUMP_MEMORY() {
 
 	if RealizarDumpMemory(pid) {
 		FinDump <- pid
-		EnviarAContinuarCPU(cpu, pid)
+		EnviarAContinuarCPU(cpu, pid, false)
 	} else {
 		ColaExit.mutexColaPID.Lock()
 		ColaExit.EncolarPID(pid)

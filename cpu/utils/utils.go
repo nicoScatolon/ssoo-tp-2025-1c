@@ -195,7 +195,8 @@ func HandleInterrupt(w http.ResponseWriter, r *http.Request) {
 
 func HandleContinuar(w http.ResponseWriter, r *http.Request) {
 	var datos struct {
-		PID int `json:"pid"`
+		PID          int  `json:"pid"`
+		FinDeProceso bool `json:"findeproceso"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&datos); err != nil {
 		http.Error(w, "Error decodificando JSON", http.StatusBadRequest)
@@ -248,8 +249,8 @@ func ObtenerInstruccion(ctx globals.ContextoEjecucion) ([]string, error) {
 	}
 	defer resp.Body.Close()
 
-	LimpiarTLB()
-	LimpiarCache()
+	// LimpiarTLB() // mal
+	// LimpiarCache() // mal
 	var respuesta struct {
 		Instruccion string `json:"instruccion"`
 	}
@@ -286,7 +287,6 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 			Logger.Error("Error en la obtencion del vector pagina ", "error", err)
 			return
 		}
-
 		InstruccionREAD(instr, ctx, pagina, offset)
 		ctx.PC++
 
@@ -296,7 +296,6 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 			Logger.Error("Error en la obtencion del vector pagina ", "error", err)
 			return
 		}
-
 		InstruccionWRITE(instr, ctx, pagina, offset)
 		ctx.PC++
 
@@ -314,7 +313,13 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 		LimpiarCache()
 		ctx.PC++
 		EnviarSyscallAlKernelYEsperar(ctx, instr) //revisar, deberian devolver error las 3 func
+		Logger.Debug("Syscall ejecutada, proceso detenido", "pid", ctx.PID, "pc", ctx.PC)
 
+	case "syscall-exit":
+		LimpiarTLB()
+		LimpiarCache()
+		// <- FinProceso
+		EnviarSyscallAlKernelYEsperar(ctx, instr) //revisar, deberian devolver error las 3 func
 		Logger.Debug("Syscall ejecutada, proceso detenido", "pid", ctx.PID, "pc", ctx.PC)
 
 	case "invalida":
@@ -410,8 +415,10 @@ func DecodificarInstruccion(instr string) string {
 		return "write"
 	case "GOTO":
 		return "goto"
-	case "IO", "INIT_PROC", "DUMP_MEMORY", "EXIT":
+	case "IO", "INIT_PROC", "DUMP_MEMORY":
 		return "syscall"
+	case "EXIT":
+		return "syscall-exit"
 	default:
 		return "invalida"
 	}
@@ -677,6 +684,7 @@ func AgregarATLB(pid int, pagina int, marco int) {
 
 	if len(globals.TLB) < globals.ConfigCPU.TLBEntries {
 		globals.TLB[pagina] = nuevaEntrada
+		Logger.Debug(fmt.Sprintf("Agregado a TLB - Pagina: %d - Marco: %d - Puntero: %p", pagina, globals.TLB[pagina].Marco, globals.TLB[pagina]))
 		return
 	}
 
@@ -863,6 +871,8 @@ func EscribirPaginaCompleta(pid int, marco int, offset int, contenido []byte) er
 }
 
 func LeerPaginaEnCache(pid int, pagina int, offset int) ([]byte, bool) {
+	Logger.Debug(fmt.Sprintf("Intentando leer cache - Pagina: %d - Contenido actual en cache: %s", pagina, globals.Cache[pagina].Contenido))
+
 	globals.CacheMutex.Lock()
 	defer globals.CacheMutex.Unlock()
 	Logger.Debug(fmt.Sprintf("Valor %p: ", globals.Cache[pagina]))
@@ -899,11 +909,12 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool) error
 		Modificado: modificado,
 		Uso:        true,
 	}
-
+	Logger.Debug(fmt.Sprintf("Agregando a cache - Pagina: %d - Contenido: %s - Puntero: %p", pagina, contenido, nuevaEntrada))
 	if len(globals.Cache) < globals.ConfigCPU.CacheEntries {
 		globals.Cache[pagina] = nuevaEntrada
 		globals.OrdenCache = append(globals.OrdenCache, pagina)
 		Logger.Debug(fmt.Sprintf("Contenido: %s, Pagina%p", globals.Cache[pagina].Contenido, globals.Cache[pagina]))
+		//Esta guardado
 	} else {
 		// Hay que reemplazar una página
 		switch globals.ConfigCPU.CacheReplacement {

@@ -73,8 +73,8 @@ var CanalesContinuar = make(map[int]chan int) // PID → canal (con motivo)
 var Interrupciones = make(map[int]chan struct{})
 
 // Estas deberían llevar mutex??
-var OrdenCache []int
-var PunteroClock int
+var OrdenCache []int //Esto supongo que si
+var PunteroClock int // Diria que no, es unico en el sistema y solo se mueve cuando se intenta recorrer
 
 // MUTEX para evitar condiciones de carrera
 var TLBMutex sync.Mutex
