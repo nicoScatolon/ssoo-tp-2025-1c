@@ -9,13 +9,14 @@ import (
 	"log"
 	"log/slog"
 	"sort"
-
+	"strings"
 	"net/http"
 	"os"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 	"github.com/sisoputnfrba/tp-golang/kernel/globals"
 )
 
@@ -149,55 +150,61 @@ var ColaBloqueados []*ProcesoIo
 var mutexBloqueados sync.Mutex
 
 // ---------------Inicializar---------------
-func InitLogger() {
-	logFile, err := os.OpenFile("logsKernel.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
+
+// Inicializa el logger global con consola + archivo
+func ConfigurarLogger(nombreModulo string, nivel string) {
+	logLevel := parsearNivel(nivel)
+
+	// Crear carpeta de logs
+	_ = os.MkdirAll("logs", os.ModePerm)
+
+	// Abrir archivo de log
+	archivo, err := os.OpenFile(fmt.Sprintf("logs/%s.log", nombreModulo), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
 	if err != nil {
-		panic("No se pudo abrir el archivo de logs: " + err.Error())
+		log.Fatalf("No se pudo abrir archivo de log: %v", err)
 	}
 
-	multiWriter := io.MultiWriter(os.Stdout, logFile)
-	var logLevel slog.Level
-
-	switch globals.ClientConfig.LogLevel {
-	case "DEBUG":
-		logLevel = slog.LevelDebug
-	case "INFO":
-		logLevel = slog.LevelInfo
-	case "WARN":
-		logLevel = slog.LevelWarn
-	case "ERROR":
-		logLevel = slog.LevelError
-	default:
-		logLevel = slog.LevelInfo
-	}
-
-	handler := slog.NewTextHandler(multiWriter, &slog.HandlerOptions{
-		Level:     logLevel,
-		AddSource: false,
+	// Handler para archivo
+	handlerArchivo := slog.NewTextHandler(archivo, &slog.HandlerOptions{
+		Level: logLevel,
 	})
 
-	Logger = slog.New(handler)
-}
-
-// func init() {
-// 	globals.ClientConfig = &globals.Config{}
-// 	InitLogger(globals.ClientConfig.LogLevel)
-// 	err := IniciarConfiguracion()
-// 	if err != nil {
-// 		Logger.Error("Error al cargar configuracion: " + err.Error())
-// 		panic("Abortando por error de configuracion")
-// 	}
-// }
-
-func ConfigurarLogger() {
-	logFile, err := os.OpenFile("logsKernel.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
-	if err != nil {
-		Logger.Error("Error al realizar ConfigurarLogger: " + err.Error())
-		panic("error fatal: configuracion invalida")
+	// Handler para consola con colores (usando ColorHandler que envuelve otro handler real)
+	colorHandler := &colorLogs.ColorHandler{
+		Handler: slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+			Level: logLevel,
+		}),
 	}
-	mw := io.MultiWriter(os.Stdout, logFile)
-	log.SetOutput(mw)
+
+	// Handler combinado
+	handler := &colorLogs.TeeHandler{
+		Handlers: []slog.Handler{
+			colorHandler,
+			handlerArchivo,
+		},
+	}
+
+	// Crear logger global
+	Logger = slog.New(handler)
+	Logger.Debug("Logger iniciado correctamente")
 }
+
+// Mapeo de string a slog.Level
+func parsearNivel(n string) slog.Level {
+	switch strings.ToUpper(n) {
+	case "DEBUG":
+		return slog.LevelDebug
+	case "INFO":
+		return slog.LevelInfo
+	case "WARN":
+		return slog.LevelWarn
+	case "ERROR":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
 
 // Esto lo que hace es asociar a cada estado una cola, vamos a tener una cola por estado
 func InitColas() {
@@ -1695,7 +1702,7 @@ func IniciarServidor() {
 		log.Fatalf("No se pudo cargar la configuracion: %v", err.Error())
 		panic("Abortando por error de configuracion")
 	}
-	InitLogger()
+	ConfigurarLogger("kernel", globals.ClientConfig.LogLevel)
 	Logger.Debug("Kernel iniciado")
 	IniciarKernel()
 

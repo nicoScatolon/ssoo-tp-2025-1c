@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -17,119 +16,6 @@ import (
 	"github.com/sisoputnfrba/tp-golang/io/globals"
 	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 )
-
-// Logger global
-var Logger *slog.Logger
-
-// Inicializa el logger global con consola + archivo
-func ConfigurarLogger(nombreModulo string, nivel string) {
-	logLevel := parsearNivel(nivel)
-
-	// Crear carpeta de logs
-	_ = os.MkdirAll("logs", os.ModePerm)
-
-	// Abrir archivo de log
-	archivo, err := os.OpenFile(fmt.Sprintf("logs/%s.log", nombreModulo), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
-	if err != nil {
-		log.Fatalf("No se pudo abrir archivo de log: %v", err)
-	}
-
-	// Handler para archivo
-	handlerArchivo := slog.NewTextHandler(archivo, &slog.HandlerOptions{
-		Level: logLevel,
-	})
-
-	// Handler para consola con colores (usando ColorHandler que envuelve otro handler real)
-	colorHandler := &colorLogs.ColorHandler{
-		Handler: slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
-			Level: logLevel,
-		}),
-		Level: logLevel,
-	}
-
-	// Handler combinado
-	handler := &colorLogs.TeeHandler{
-		Handlers: []slog.Handler{
-			colorHandler,
-			handlerArchivo,
-		},
-	}
-
-	// Crear logger global
-	Logger = slog.New(handler)
-	Logger.Debug("Logger iniciado correctamente")
-}
-
-// Handler combinador tipo "tee"
-
-// Mapeo de string a slog.Level
-func parsearNivel(n string) slog.Level {
-	switch strings.ToUpper(n) {
-	case "DEBUG":
-		return slog.LevelDebug
-	case "INFO":
-		return slog.LevelInfo
-	case "WARN":
-		return slog.LevelWarn
-	case "ERROR":
-		return slog.LevelError
-	default:
-		return slog.LevelInfo
-	}
-}
-
-// CONFIGURACION
-// INICIAR MODULO
-func IniciarServidor() {
-	// Crear contexto cancelable
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Manejo de señales
-	go EscucharFinalizacionControlada(cancel)
-
-	// Crear y configurar servidor HTTP
-	srv := &http.Server{
-		Addr:    fmt.Sprintf(":%d", globals.ClientConfig.PortIO),
-		Handler: http.DefaultServeMux, // Usa el DefaultServeMux donde ya registraste rutas
-	}
-
-	RealizarHandshakeInicial()
-	// Iniciar servidor en una goroutine
-	go func() {
-		Logger.Debug("IO escuchando en el puerto", "puerto", globals.ClientConfig.PortIO)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			Logger.Error("Error al iniciar el servidor HTTP:", "error", err.Error())
-		}
-	}()
-
-	// Esperar cancelación (por señal)
-	<-ctx.Done()
-
-	ctxTimeout, cancelTimeout := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancelTimeout()
-
-	if err := srv.Shutdown(ctxTimeout); err != nil {
-		Logger.Error("Error al cerrar el servidor HTTP:", "error", err.Error())
-	} else {
-		Logger.Info("Shutdown finalizado correctamente. Proceso IO terminado.")
-	}
-}
-
-func IniciarConfiguracion() error {
-	configFile, err := os.Open("configsIO/config.json")
-	if err != nil {
-		return err
-	}
-	defer configFile.Close()
-
-	jsonParser := json.NewDecoder(configFile)
-	if err := jsonParser.Decode(globals.ClientConfig); err != nil {
-		return err
-	}
-	return nil
-}
-
 // MODULO IO
 
 //1) envio nombre, ip y puerto del IO al Kernel
@@ -275,3 +161,119 @@ func NotificarFinIO(finalizo bool) error {
 	Logger.Debug("respuesta del servidor", "status", resp.Status)
 	return nil
 }
+
+//LOGS
+
+// Logger global
+var Logger *slog.Logger
+
+// Inicializa el logger global con consola coloreada + archivo con identificador único
+func ConfigurarLogger(nombreModulo string, identificador string, nivel string) {
+	logLevel := parsearNivel(nivel)
+
+	// Crear carpeta de logs
+	if err := os.MkdirAll("logs", os.ModePerm); err != nil {
+		panic(fmt.Errorf("no se pudo crear carpeta de logs: %w", err))
+	}
+
+	// Abrir archivo logs/<modulo>_<id>.log
+	nombreArchivo := fmt.Sprintf("logs/%s_%s.log", nombreModulo, identificador)
+	archivo, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
+	if err != nil {
+		panic(fmt.Errorf("no se pudo abrir archivo de log %s: %w", nombreArchivo, err))
+	}
+
+	// Handler para archivo
+	handlerArchivo := slog.NewTextHandler(archivo, &slog.HandlerOptions{
+		Level: logLevel,
+	})
+
+	// Handler para consola con colores
+	colorHandler := &colorLogs.ColorHandler{
+		Handler: slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+			Level: logLevel,
+		}),
+	}
+
+	// Handler combinado
+	handler := &colorLogs.TeeHandler{
+		Handlers: []slog.Handler{
+			colorHandler,
+			handlerArchivo,
+		},
+	}
+
+	// Crear logger global
+	Logger = slog.New(handler)
+	Logger.Debug("Logger iniciado correctamente", "modulo", nombreModulo, "id", identificador)
+}
+
+
+// Mapeo de string a slog.Level
+func parsearNivel(n string) slog.Level {
+	switch strings.ToUpper(n) {
+	case "DEBUG":
+		return slog.LevelDebug
+	case "INFO":
+		return slog.LevelInfo
+	case "WARN":
+		return slog.LevelWarn
+	case "ERROR":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
+// CONFIGURACION
+// INICIAR MODULO
+func IniciarServidor() {
+	// Crear contexto cancelable
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Manejo de señales
+	go EscucharFinalizacionControlada(cancel)
+
+	// Crear y configurar servidor HTTP
+	srv := &http.Server{
+		Addr:    fmt.Sprintf(":%d", globals.ClientConfig.PortIO),
+		Handler: http.DefaultServeMux, // Usa el DefaultServeMux donde ya registraste rutas
+	}
+
+	RealizarHandshakeInicial()
+	// Iniciar servidor en una goroutine
+	go func() {
+		Logger.Debug("IO escuchando en el puerto", "puerto", globals.ClientConfig.PortIO)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			Logger.Error("Error al iniciar el servidor HTTP:", "error", err.Error())
+		}
+	}()
+
+	// Esperar cancelación (por señal)
+	<-ctx.Done()
+
+	ctxTimeout, cancelTimeout := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelTimeout()
+
+	if err := srv.Shutdown(ctxTimeout); err != nil {
+		Logger.Error("Error al cerrar el servidor HTTP:", "error", err.Error())
+	} else {
+		Logger.Info("Shutdown finalizado correctamente. Proceso IO terminado.")
+	}
+}
+
+func IniciarConfiguracion() error {
+	configFile, err := os.Open("configsIO/config.json")
+	if err != nil {
+		return err
+	}
+	defer configFile.Close()
+
+	jsonParser := json.NewDecoder(configFile)
+	if err := jsonParser.Decode(globals.ClientConfig); err != nil {
+		return err
+	}
+	return nil
+}
+

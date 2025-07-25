@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 	"github.com/sisoputnfrba/tp-golang/cpu/globals"
 )
 
@@ -86,40 +87,63 @@ func EnviarHandshake(ip string, puerto int, handshake globals.Handshake) error {
 // Logger
 var Logger *slog.Logger
 
+
+// Inicializa el logger global con consola coloreada + archivo específico por CPU
 func ConfigurarLogger(identificador string) {
+	logLevel := parsearNivel(globals.ConfigCPU.LogLevel)
+
+	// Crear carpeta de logs
+	if err := os.MkdirAll("logs", os.ModePerm); err != nil {
+		panic(fmt.Errorf("no se pudo crear carpeta de logs: %w", err))
+	}
+
+	// Crear archivo logs/cpu_<identificador>.log
 	nombreArchivo := fmt.Sprintf("logs/cpu_%s.log", identificador)
-
-	err := os.MkdirAll("logs", os.ModePerm)
+	archivo, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
 	if err != nil {
-		Logger.Error("No se pudo crear carpeta de logs", "error", err)
-		panic(err)
+		panic(fmt.Errorf("no se pudo abrir archivo de log %s: %w", nombreArchivo, err))
 	}
 
-	logFile, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
-	if err != nil {
-		Logger.Error("No se pudo abrir el archivo de log", "archivo", nombreArchivo, "error", err)
-		panic(err)
-	}
-	var logLevel slog.Level
-	switch globals.ConfigCPU.LogLevel {
-	case "DEBUG":
-		logLevel = slog.LevelDebug
-	case "INFO":
-		logLevel = slog.LevelInfo
-	case "WARN":
-		logLevel = slog.LevelWarn
-	case "ERROR":
-		logLevel = slog.LevelError
-	}
-
-	handler := slog.NewTextHandler(io.MultiWriter(os.Stdout, logFile), &slog.HandlerOptions{
-		Level:     logLevel,
-		AddSource: false,
+	// Handler para archivo
+	handlerArchivo := slog.NewTextHandler(archivo, &slog.HandlerOptions{
+		Level: logLevel,
 	})
 
+	// Handler para consola con colores
+	colorHandler := &colorLogs.ColorHandler{
+		Handler: slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+			Level: logLevel,
+		}),
+	}
+
+	// Handler combinado
+	handler := &colorLogs.TeeHandler{
+		Handlers: []slog.Handler{
+			colorHandler,
+			handlerArchivo,
+		},
+	}
+
+	// Crear logger global
 	Logger = slog.New(handler)
 	Logger.Debug("Logger iniciado correctamente", "cpu_id", identificador)
 }
+// Mapeo de string a slog.Level
+func parsearNivel(n string) slog.Level {
+	switch strings.ToUpper(n) {
+	case "DEBUG":
+		return slog.LevelDebug
+	case "INFO":
+		return slog.LevelInfo
+	case "WARN":
+		return slog.LevelWarn
+	case "ERROR":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
+
 
 // Handlers
 func HandleDispatch(w http.ResponseWriter, r *http.Request) {

@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+	"strings"
 
+	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 	"github.com/sisoputnfrba/tp-golang/memoria/globals"
 )
 
@@ -746,19 +748,31 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 	globals.MutexTablasDeMemoria.Unlock()
 
 	metricas := globals.MetricasPorProceso[aviso.Pid]
-	Logger.Info(fmt.Sprintf(
-		"## PID: %d - Proceso Destruido - Metricas - Acc.T.Pag: %d; Inst.Sol.: %d; Baj.SWAP: %d; Sub.Mem.Prin.: %d; Lec.Mem.: %d; Esc.Mem.: %d",
-		aviso.Pid,
-		metricas.AccesosTP,
-		metricas.Instrucciones,
-		metricas.BajadasSwap,
-		metricas.SubidasMemoria,
-		metricas.Lecturas,
-		metricas.Escrituras,
-	))
+	MostrarMetricasComoTabla(aviso.Pid, *metricas)
 
 	w.WriteHeader(http.StatusOK)
 }
+
+func MostrarMetricasComoTabla(pid int, metricas globals.Metricas) {
+	const (
+		Reset  = "\033[0m"
+		Grey   = "\033[90m"
+		Green  = "\033[32m"
+		Orange = "\033[38;5;214m"
+	)
+
+	header := fmt.Sprintf("%s## (%d) - Métricas:%s", Orange, pid, Reset)
+	Logger.Info(header)
+
+	// Tabla con nombre de métrica + valor
+	Logger.Info(fmt.Sprintf("%sAccesos TP:       %s%d", Grey, Green, metricas.AccesosTP))
+	Logger.Info(fmt.Sprintf("%sInstrucciones:    %s%d", Grey, Green, metricas.Instrucciones))
+	Logger.Info(fmt.Sprintf("%sBajadas a SWAP:   %s%d", Grey, Green, metricas.BajadasSwap))
+	Logger.Info(fmt.Sprintf("%sSubidas a Memoria:%s%d", Grey, Green, metricas.SubidasMemoria))
+	Logger.Info(fmt.Sprintf("%sLecturas Memoria: %s%d", Grey, Green, metricas.Lecturas))
+	Logger.Info(fmt.Sprintf("%sEscrituras Memoria:%s%d", Grey, Green, metricas.Escrituras))
+}
+
 
 func EliminarProcesoDeSwap(pid int) error {
 	globals.MutexArchivoSwap.Lock()
@@ -1133,47 +1147,6 @@ func GenerarArchivoMemoryDump(pid int) error {
 }
 
 //========== Otros ===================================
-
-var Logger *slog.Logger
-
-func ConfigurarLogger() {
-	nombreArchivo := "logs/memoria.log"
-
-	err := os.MkdirAll("logs", os.ModePerm)
-	if err != nil {
-		Logger.Error("No se pudo crear carpeta de logs", "error", err)
-		panic(err)
-	}
-
-	logFile, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
-	if err != nil {
-		Logger.Error("No se pudo abrir el archivo de log", "archivo", nombreArchivo, "error", err)
-		panic(err)
-	}
-
-	logLevel := slog.LevelInfo
-	switch globals.ClientConfig.LogLevel {
-	case "DEBUG":
-		logLevel = slog.LevelDebug
-	case "INFO":
-		logLevel = slog.LevelInfo
-	case "WARN":
-		logLevel = slog.LevelWarn
-	case "ERROR":
-		logLevel = slog.LevelError
-	default:
-		logLevel = slog.LevelInfo
-	}
-
-	handler := slog.NewTextHandler(io.MultiWriter(os.Stdout, logFile), &slog.HandlerOptions{
-		Level:     logLevel,
-		AddSource: false,
-	})
-
-	Logger = slog.New(handler)
-	Logger.Info("Logger de memoria iniciado correctamente")
-}
-
 func IniciarServidor() {
 	globals.ClientConfig = &globals.Config{}
 	err := IniciarConfiguracion()
@@ -1182,7 +1155,7 @@ func IniciarServidor() {
 		log.Fatalf("No se pudo cargar la configuracion: %s", err.Error())
 	}
 
-	ConfigurarLogger()
+	ConfigurarLogger("memoria", globals.ClientConfig.LogLevel)
 
 	// Inicializar estructuras dependientes de la config
 	InicializarEstructurasMemoria()
@@ -1207,4 +1180,61 @@ func IniciarConfiguracion() error {
 		return err
 	}
 	return nil
+}
+
+// Logger global
+var Logger *slog.Logger
+
+// Inicializa el logger global con consola + archivo
+func ConfigurarLogger(nombreModulo string, nivel string) {
+	logLevel := parsearNivel(nivel)
+
+	// Crear carpeta de logs
+	_ = os.MkdirAll("logs", os.ModePerm)
+
+	// Abrir archivo de log
+	archivo, err := os.OpenFile(fmt.Sprintf("logs/%s.log", nombreModulo), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
+	if err != nil {
+		log.Fatalf("No se pudo abrir archivo de log: %v", err)
+	}
+
+	// Handler para archivo
+	handlerArchivo := slog.NewTextHandler(archivo, &slog.HandlerOptions{
+		Level: logLevel,
+	})
+
+	// Handler para consola con colores (usando ColorHandler que envuelve otro handler real)
+	colorHandler := &colorLogs.ColorHandler{
+		Handler: slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+			Level: logLevel,
+		}),
+	}
+
+	// Handler combinado
+	handler := &colorLogs.TeeHandler{
+		Handlers: []slog.Handler{
+			colorHandler,
+			handlerArchivo,
+		},
+	}
+
+	// Crear logger global
+	Logger = slog.New(handler)
+	Logger.Debug("Logger iniciado correctamente")
+}
+
+// Mapeo de string a slog.Level
+func parsearNivel(n string) slog.Level {
+	switch strings.ToUpper(n) {
+	case "DEBUG":
+		return slog.LevelDebug
+	case "INFO":
+		return slog.LevelInfo
+	case "WARN":
+		return slog.LevelWarn
+	case "ERROR":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }
