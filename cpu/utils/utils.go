@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 	"github.com/sisoputnfrba/tp-golang/cpu/globals"
+	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 )
 
 // Inicialización y Configuración
@@ -87,7 +87,6 @@ func EnviarHandshake(ip string, puerto int, handshake globals.Handshake) error {
 // Logger
 var Logger *slog.Logger
 
-
 // Inicializa el logger global con consola coloreada + archivo específico por CPU
 func ConfigurarLogger(identificador string) {
 	logLevel := parsearNivel(globals.ConfigCPU.LogLevel)
@@ -128,6 +127,7 @@ func ConfigurarLogger(identificador string) {
 	Logger = slog.New(handler)
 	Logger.Debug("Logger iniciado correctamente", "cpu_id", identificador)
 }
+
 // Mapeo de string a slog.Level
 func parsearNivel(n string) slog.Level {
 	switch strings.ToUpper(n) {
@@ -143,7 +143,6 @@ func parsearNivel(n string) slog.Level {
 		return slog.LevelInfo
 	}
 }
-
 
 // Handlers
 func HandleDispatch(w http.ResponseWriter, r *http.Request) {
@@ -223,7 +222,7 @@ func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 	for {
 		instr, err := ObtenerInstruccion(*ctx)
 		if err != nil {
-			Logger.Error("Error al obtener instrucción", "error", err)
+			Logger.Error("Error al obtener instruccion", "error", err)
 			panic(err)
 		}
 		EjecutarInstruccion(instr, ctx)
@@ -278,7 +277,7 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 
 	switch decode {
 	case "noop":
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(time.Duration(globals.ConfigCPU.NoopDelay) * time.Millisecond) //dicen q no es necesario el delay
 		ctx.PC++
 
 	case "read":
@@ -313,10 +312,10 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 	case "syscall":
 		LimpiarTLB()
 		LimpiarCache()
-		EnviarSyscallAlKernelYEsperar(ctx, instr) //revisar, deberían devolver error las 3 func
+		ctx.PC++
+		EnviarSyscallAlKernelYEsperar(ctx, instr) //revisar, deberian devolver error las 3 func
 
 		Logger.Debug("Syscall ejecutada, proceso detenido", "pid", ctx.PID, "pc", ctx.PC)
-		ctx.PC++
 
 	case "invalida":
 		Logger.Warn("Instruccion desconocida", "tipo", instr[0])
@@ -397,7 +396,7 @@ func InstruccionWRITE(instr []string, ctx *globals.ContextoEjecucion, pagina int
 			offset++
 		}
 	}
-	Logger.Info(fmt.Sprintf("PID: %d - Acción: ESCRIBIR - Dirección Física: %d %d - Valor: %s", ctx.PID, marco, offset, instr[1]))
+	Logger.Info(fmt.Sprintf("PID: %d - Acción: ESCRIBIR - Dirección Física: %d %d - Valor: %s", ctx.PID, marco, offset, instr[2]))
 }
 
 // Decode
@@ -430,7 +429,7 @@ func VerificarInterrupcion(pid int) bool {
 
 	select {
 	case <-canal:
-		Logger.Debug("Interrupción recibida", "pid", pid)
+		Logger.Debug("Interrupcion recibida", "pid", pid)
 		return true
 	default:
 		return false
@@ -504,8 +503,6 @@ func EnviarSyscallAlKernelYEsperar(ctx *globals.ContextoEjecucion, instr []strin
 	// Espera bloqueante hasta que el Kernel responda con /continuar
 	<-canal
 
-	//ctx.PC++ // Avanzar PC después de recibir confirmación
-
 	Logger.Debug("Syscall finalizada", "pid", ctx.PID, "pc", ctx.PC)
 
 	// Limpiar canal
@@ -577,9 +574,13 @@ func TraducirDireccion(pid int, numeroPagina int, desplazamiento int) (int, int,
 		globals.TLBMutex.Unlock()
 	}
 
-	// TLB Miss → pedir a Memoria
-	Logger.Info(fmt.Sprintf("PID: %d - Cache Miss - Pagina: %d", pid, numeroPagina))
+	// TLB Miss - pedir a Memoria
+	Logger.Info(fmt.Sprintf("PID: %d - TLB MISS - Pagina: %d", pid, numeroPagina))
 	indices, err := CalcularIndices(numeroPagina)
+	if err != nil {
+		return -1, desplazamiento, err
+	}
+
 	marco, err := SolicitarMarcoDesdeMemoria(pid, indices)
 	if err != nil {
 		return -1, desplazamiento, err
@@ -590,6 +591,7 @@ func TraducirDireccion(pid int, numeroPagina int, desplazamiento int) (int, int,
 	if globals.ConfigCPU.TLBEntries > 0 {
 		AgregarATLB(pid, numeroPagina, marco)
 	}
+
 	return marco, desplazamiento, nil
 }
 
@@ -623,8 +625,8 @@ func SolicitarMarcoDesdeMemoria(pid int, indices []int) (int, error) {
 
 	jsonBody, err := json.Marshal(body)
 	if err != nil {
-		Logger.Error("Error serializando petición de marco", "pid", pid, "indices", indices, "error", err)
-		return 0, fmt.Errorf("error serializando petición de marco: %w", err)
+		Logger.Error("Error serializando peticion de marco", "pid", pid, "indices", indices, "error", err)
+		return 0, fmt.Errorf("error serializando peticion de marco: %w", err)
 	}
 
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonBody))
@@ -648,8 +650,8 @@ func SolicitarMarcoDesdeMemoria(pid int, indices []int) (int, error) {
 
 	marco, ok := res["marco"]
 	if !ok {
-		Logger.Error("Respuesta inválida de Memoria: falta campo 'marco'", "respuesta", res)
-		return 0, fmt.Errorf("respuesta de Memoria inválida: falta campo 'marco'")
+		Logger.Error("Respuesta invalida de Memoria: falta campo 'marco'", "respuesta", res)
+		return 0, fmt.Errorf("respuesta de Memoria invalida: falta campo 'marco'")
 	}
 
 	Logger.Debug("Marco recibido correctamente", "pid", pid, "indices", indices, "marco", marco)
@@ -863,6 +865,8 @@ func EscribirPaginaCompleta(pid int, marco int, offset int, contenido []byte) er
 func LeerPaginaEnCache(pid int, pagina int, offset int) ([]byte, bool) {
 	globals.CacheMutex.Lock()
 	defer globals.CacheMutex.Unlock()
+	Logger.Debug(fmt.Sprintf("Valor %p: ", globals.Cache[pagina]))
+
 	if nil != globals.Cache[pagina] {
 		globals.Cache[pagina].Uso = true
 		Logger.Info(fmt.Sprintf("PID: %d - Cache Hit - Pagina: %d", pid, pagina))
@@ -870,8 +874,9 @@ func LeerPaginaEnCache(pid int, pagina int, offset int) ([]byte, bool) {
 		time.Sleep(time.Duration(globals.ConfigCPU.CacheDelay) * time.Millisecond) // Simular latencia de cache
 
 		return globals.Cache[pagina].Contenido, true
+	} else {
+		Logger.Info(fmt.Sprintf("PID: %d - Cache Miss - Pagina: %d", pid, pagina))
 	}
-	Logger.Info(fmt.Sprintf("PID: %d - Cache Miss - Pagina: %d", pid, pagina))
 	return nil, false
 }
 
@@ -885,8 +890,8 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool) error
 	}
 
 	if len(contenido) > globals.ConfigCPU.PageSize {
-		Logger.Error("Contenido de la página excede el tamaño máximo permitido", "tamaño", len(contenido), "máximo", globals.ConfigCPU.PageSize)
-		return fmt.Errorf("contenido de la página excede el tamaño máximo permitido: %d bytes", globals.ConfigCPU.PageSize)
+		Logger.Error("Contenido de la pagina excede el tamanio maximo permitido", "tamanio", len(contenido), "maximo", globals.ConfigCPU.PageSize)
+		return fmt.Errorf("contenido de la pagina excede el tamanio maximo permitido: %d bytes", globals.ConfigCPU.PageSize)
 	}
 
 	nuevaEntrada := &globals.EntradaCache{
@@ -898,6 +903,7 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool) error
 	if len(globals.Cache) < globals.ConfigCPU.CacheEntries {
 		globals.Cache[pagina] = nuevaEntrada
 		globals.OrdenCache = append(globals.OrdenCache, pagina)
+		Logger.Debug(fmt.Sprintf("Contenido: %s, Pagina%p", globals.Cache[pagina].Contenido, globals.Cache[pagina]))
 	} else {
 		// Hay que reemplazar una página
 		switch globals.ConfigCPU.CacheReplacement {

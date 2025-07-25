@@ -8,16 +8,16 @@ import (
 	"io"
 	"log"
 	"log/slog"
-	"sort"
-	"strings"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 	"github.com/sisoputnfrba/tp-golang/kernel/globals"
+	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 )
 
 // ---------------CONSTANTES---------------
@@ -204,7 +204,6 @@ func parsearNivel(n string) slog.Level {
 		return slog.LevelInfo
 	}
 }
-
 
 // Esto lo que hace es asociar a cada estado una cola, vamos a tener una cola por estado
 func InitColas() {
@@ -752,7 +751,7 @@ func ProcesarResultadoCPU(resultado ResultadoCPU) {
 		ColaDumpMemory.mutexColaPID.Lock()
 		ColaDumpMemory.EncolarPID(resultado.Pid)
 		DUMP_MEMORY()
-		EnviarAContinuarCPU(Cpu, resultado.Pid)
+		//EnviarAContinuarCPU(Cpu, resultado.Pid)
 	case "Iniciar proceso":
 		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <INIT_PROC>", resultado.Pid))
 		INIT_PROC(resultado.Argumento1, resultado.Argumento2)
@@ -1494,7 +1493,7 @@ func INIT_PROC(archivo_pseudocodigo string, tamanio int) {
 	// Notificar al planificador de largo plazo
 	select {
 	case NotificarLargoPlazo <- struct{}{}:
-		Logger.Debug("INIT_PROC notificó al planificador de largo plazo")
+		Logger.Debug("INIT_PROC notifico al planificador de largo plazo")
 	default:
 		Logger.Warn("No se pudo notificar al planificador de largo plazo: canal lleno o bloqueado")
 	}
@@ -1552,7 +1551,14 @@ func EXIT() {
 func DUMP_MEMORY() {
 	pid := ColaDumpMemory.DesencolarPID()
 	ColaDumpMemory.mutexColaPID.Unlock()
-
+	cpu := ObtenerCpuConPID(pid)
+	LiberarCPUConPID(pid)
+	select {
+	case CpuLibreChan <- struct{}{}:
+		Logger.Debug("Se informo que hay un nuevo proceso bloqueado")
+	default:
+		Logger.Debug("No se informo que hay un nuevo proceso bloqueado")
+	}
 	proceso := ColasEstados[ESTADO_EXECUTE].BuscarYRemover(pid)
 
 	duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
@@ -1566,8 +1572,10 @@ func DUMP_MEMORY() {
 	default:
 		Logger.Debug("No se informo que hay un nuevo proceso bloqueado")
 	}
+
 	if RealizarDumpMemory(pid) {
 		FinDump <- pid
+		EnviarAContinuarCPU(cpu, pid)
 	} else {
 		ColaExit.mutexColaPID.Lock()
 		ColaExit.EncolarPID(pid)

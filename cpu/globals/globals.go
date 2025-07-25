@@ -22,6 +22,7 @@ type Config struct {
 	PageSize         int    `json:"page_size"`
 	EntriesPerPage   int    `json:"entries_per_page"`
 	NumberOfLevels   int    `json:"number_of_levels"`
+	NoopDelay        int    `json:"noop_delay"`
 }
 
 var ConfigCPU *Config

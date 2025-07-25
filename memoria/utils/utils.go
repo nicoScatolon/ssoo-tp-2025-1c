@@ -11,11 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"time"
 	"strings"
+	"time"
 
-	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 	"github.com/sisoputnfrba/tp-golang/memoria/globals"
+	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 )
 
 // memoria del usuario
@@ -759,20 +759,20 @@ func MostrarMetricasComoTabla(pid int, metricas globals.Metricas) {
 		Grey   = "\033[90m"
 		Green  = "\033[32m"
 		Orange = "\033[38;5;214m"
+		White  = "\033[97m"
 	)
 
-	header := fmt.Sprintf("%s## (%d) - Métricas:%s", Orange, pid, Reset)
+	header := fmt.Sprintf("%s## (%d) - Metricas:%s", Orange, pid, Reset)
 	Logger.Info(header)
 
 	// Tabla con nombre de métrica + valor
-	Logger.Info(fmt.Sprintf("%sAccesos TP:       %s%d", Grey, Green, metricas.AccesosTP))
-	Logger.Info(fmt.Sprintf("%sInstrucciones:    %s%d", Grey, Green, metricas.Instrucciones))
-	Logger.Info(fmt.Sprintf("%sBajadas a SWAP:   %s%d", Grey, Green, metricas.BajadasSwap))
-	Logger.Info(fmt.Sprintf("%sSubidas a Memoria:%s%d", Grey, Green, metricas.SubidasMemoria))
-	Logger.Info(fmt.Sprintf("%sLecturas Memoria: %s%d", Grey, Green, metricas.Lecturas))
-	Logger.Info(fmt.Sprintf("%sEscrituras Memoria:%s%d", Grey, Green, metricas.Escrituras))
+	Logger.Info(fmt.Sprintf("%sAccesos TP:       	%s%d", White, Orange, metricas.AccesosTP))
+	Logger.Info(fmt.Sprintf("%sInstrucciones:    	%s%d", White, Orange, metricas.Instrucciones))
+	Logger.Info(fmt.Sprintf("%sBajadas a SWAP:   	%s%d", White, Orange, metricas.BajadasSwap))
+	Logger.Info(fmt.Sprintf("%sSubidas a Memoria:	%s%d", White, Orange, metricas.SubidasMemoria))
+	Logger.Info(fmt.Sprintf("%sLecturas Memoria: 	%s%d", White, Orange, metricas.Lecturas))
+	Logger.Info(fmt.Sprintf("%sEscrituras Memoria:	%s%d", White, Orange, metricas.Escrituras))
 }
-
 
 func EliminarProcesoDeSwap(pid int) error {
 	globals.MutexArchivoSwap.Lock()
@@ -893,6 +893,10 @@ func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request) {
 // Guardar un proceso suspendido en SWAP
 func GuardarProcesoEnSwap(pid int) error {
 	path := globals.ClientConfig.SwapfilePath
+
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return fmt.Errorf("error al crear directorios del archivo SWAP: %s", err)
+	}
 
 	// Abrir o crear el archivo SWAP
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0666)
@@ -1115,6 +1119,11 @@ func MemoryDump(w http.ResponseWriter, r *http.Request) {
 func GenerarArchivoMemoryDump(pid int) error {
 	dirPath := globals.ClientConfig.DumpPath
 
+	//Crear directorio si no existe
+	if err := os.MkdirAll(dirPath, 0755); err != nil {
+		return fmt.Errorf("error al crear directorio de dump: %s", err)
+	}
+
 	timestamp := time.Now().Format("2006-01-02_15-04-05") // formato AAAA-MM-DD_HH-MM-SS
 	fileName := fmt.Sprintf("%d-%s.dmp", pid, timestamp)
 	fullPath := filepath.Join(dirPath, fileName)
@@ -1141,12 +1150,13 @@ func GenerarArchivoMemoryDump(pid int) error {
 			return fmt.Errorf("error al escribir marco %d (indice %d) en dump: %w", marco, i, err)
 		}
 	}
+	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
 
 	Logger.Debug(fmt.Sprintf("dump generado correctamente para el proceso PID %d", pid))
 	return nil
 }
 
-//========== Otros ===================================
+// ========== Otros ===================================
 func IniciarServidor() {
 	globals.ClientConfig = &globals.Config{}
 	err := IniciarConfiguracion()
