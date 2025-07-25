@@ -32,5 +32,4 @@ func main() {
 
 	utils.LevantarServidorHTTP(puerto, mux)
 
-	select {}
 }

@@ -5,17 +5,78 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/sisoputnfrba/tp-golang/io/globals"
+	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 )
+
+// Logger global
+var Logger *slog.Logger
+
+// Inicializa el logger global con consola + archivo
+func ConfigurarLogger(nombreModulo string, nivel string) {
+	logLevel := parsearNivel(nivel)
+
+	// Crear carpeta de logs
+	_ = os.MkdirAll("logs", os.ModePerm)
+
+	// Abrir archivo de log
+	archivo, err := os.OpenFile(fmt.Sprintf("logs/%s.log", nombreModulo), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
+	if err != nil {
+		log.Fatalf("No se pudo abrir archivo de log: %v", err)
+	}
+
+	// Handler para archivo
+	handlerArchivo := slog.NewTextHandler(archivo, &slog.HandlerOptions{
+		Level: logLevel,
+	})
+
+	// Handler para consola con colores (usando ColorHandler que envuelve otro handler real)
+	colorHandler := &colorLogs.ColorHandler{
+		Handler: slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+			Level: logLevel,
+		}),
+		Level: logLevel,
+	}
+
+	// Handler combinado
+	handler := &colorLogs.TeeHandler{
+		Handlers: []slog.Handler{
+			colorHandler,
+			handlerArchivo,
+		},
+	}
+
+	// Crear logger global
+	Logger = slog.New(handler)
+	Logger.Debug("Logger iniciado correctamente")
+}
+
+// Handler combinador tipo "tee"
+
+// Mapeo de string a slog.Level
+func parsearNivel(n string) slog.Level {
+	switch strings.ToUpper(n) {
+	case "DEBUG":
+		return slog.LevelDebug
+	case "INFO":
+		return slog.LevelInfo
+	case "WARN":
+		return slog.LevelWarn
+	case "ERROR":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
+}
 
 // CONFIGURACION
 // INICIAR MODULO
@@ -67,46 +128,6 @@ func IniciarConfiguracion() error {
 		return err
 	}
 	return nil
-}
-
-// LOGGER
-var Logger *slog.Logger
-
-func ConfigurarLogger() {
-	nombreArchivo := "logs/io.log"
-
-	err := os.MkdirAll("logs", os.ModePerm)
-	if err != nil {
-		log.Fatalf("No se pudo crear carpeta de logs: %v", err)
-	}
-
-	logFile, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
-	if err != nil {
-		log.Fatalf("No se pudo abrir el archivo de log: %v", err)
-		panic(err)
-	}
-
-	logLevel := slog.LevelInfo
-	switch globals.ClientConfig.LogLevel {
-	case "DEBUG":
-		logLevel = slog.LevelDebug
-	case "INFO":
-		logLevel = slog.LevelInfo
-	case "WARN":
-		logLevel = slog.LevelWarn
-	case "ERROR":
-		logLevel = slog.LevelError
-	default:
-		logLevel = slog.LevelInfo
-	}
-
-	handler := slog.NewTextHandler(io.MultiWriter(os.Stdout, logFile), &slog.HandlerOptions{
-		Level:     logLevel,
-		AddSource: false,
-	})
-
-	Logger = slog.New(handler)
-	Logger.Debug("Logger de IO iniciado correctamente")
 }
 
 // MODULO IO

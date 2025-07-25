@@ -596,14 +596,16 @@ func EscribirPagina(w http.ResponseWriter, r *http.Request) {
 
 // --- Suspension del Proceso ---
 func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
-	var pid int
+	var data struct {
+		Pid int `json:"pid"`
+	}
 
-	if err := json.NewDecoder(r.Body).Decode(&pid); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&data); err != nil {
 		Logger.Error(fmt.Sprintf("error al decodificar JSON de suspension: %s", err))
 		http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
 		return
 	}
-
+	pid := data.Pid
 	// Verificar si el proceso existe en la memoria
 	globals.MutexTablasDeMemoria.RLock()
 	_, ok := globals.TablasDeMemoria[pid]

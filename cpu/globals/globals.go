@@ -42,7 +42,7 @@ type Instruccion struct {
 	Tipo        string `json:"tipo"`                     //Tipo de instrucción: NOOP, READ, WRITE, GOTO, IO, INIT_PROC, DUMP_MEMORY, EXIT
 	NombreArch  string `json:"nombre_archivo,omitempty"` //Nombre del archivo De instrucciones
 	Direccion   int    `json:"direccion,omitempty"`      // para READ, WRITE
-	Tamaño      int    `json:"tamaño,omitempty"`         // para INIT_PROC y READ
+	Tamanio     int    `json:"tamanio,omitempty"`        // para INIT_PROC y READ
 	Valor       string `json:"valor,omitempty"`          // para GOTO
 	Dispositivo string `json:"dispositivo,omitempty"`    // para IO
 	TiempoIO    int    `json:"tiempo_io,omitempty"`      // para IO
@@ -80,3 +80,4 @@ var TLBMutex sync.Mutex
 var CacheMutex sync.Mutex
 var CanalesMutex sync.Mutex
 var InterrupcionesMutex sync.Mutex
+var MutexContextoEje sync.Mutex

@@ -26,7 +26,7 @@ func main() {
 
 	// Registrar la función para manejar la ruta "/solicitar-io"
 	http.HandleFunc("/solicitar-io", utils.SolicitudEjecucionHandler)
-	utils.ConfigurarLogger()
+	utils.ConfigurarLogger("io", globals.ClientConfig.LogLevel)
 	utils.IniciarServidor()
 
 	//utils.IniciarServidor()

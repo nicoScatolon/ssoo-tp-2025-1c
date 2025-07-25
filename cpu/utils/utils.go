@@ -17,12 +17,12 @@ import (
 
 // Inicialización y Configuración
 func LevantarServidorHTTP(puerto int, mux *http.ServeMux) {
-	go func() {
-		Logger.Debug("CPU escuchando en el puerto", "puerto", puerto)
-		if err := http.ListenAndServe(":"+strconv.Itoa(puerto), mux); err != nil {
-			Logger.Error("Error al iniciar servidor HTTP:", "error", err.Error())
-		}
-	}()
+
+	Logger.Debug("CPU escuchando en el puerto", "puerto", puerto)
+	if err := http.ListenAndServe(":"+strconv.Itoa(puerto), mux); err != nil {
+		Logger.Error("Error al iniciar servidor HTTP:", "error", err.Error())
+	}
+
 }
 
 func IniciarConfiguracionCPU(identificadorCPU string) {
@@ -129,9 +129,12 @@ func HandleDispatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Error al recibir contexto", http.StatusBadRequest)
 		return
 	}
+
+	// Guardar nuevo puntero
+
 	Logger.Debug("Recibido proceso", "pid", ctx.PID, "pc", ctx.PC)
 
-	go EjecutarProceso(ctx)
+	go EjecutarProceso(&ctx)
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
 }
@@ -170,14 +173,11 @@ func HandleInterrupt(w http.ResponseWriter, r *http.Request) {
 func HandleContinuar(w http.ResponseWriter, r *http.Request) {
 	var datos struct {
 		PID int `json:"pid"`
-		//Motivo string `json:"motivo"`
 	}
-
 	if err := json.NewDecoder(r.Body).Decode(&datos); err != nil {
 		http.Error(w, "Error decodificando JSON", http.StatusBadRequest)
 		return
 	}
-
 	Logger.Debug("Recibido CONTINUAR", "pid", datos.PID)
 
 	globals.CanalesMutex.Lock()
@@ -195,18 +195,18 @@ func HandleContinuar(w http.ResponseWriter, r *http.Request) {
 }
 
 // Ciclo de Instrucción
-func EjecutarProceso(ctx globals.ContextoEjecucion) {
+func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 	for {
-		instr, err := ObtenerInstruccion(ctx)
+		instr, err := ObtenerInstruccion(*ctx)
 		if err != nil {
 			Logger.Error("Error al obtener instrucción", "error", err)
 			panic(err)
 		}
-		EjecutarInstruccion(instr, &ctx)
+		EjecutarInstruccion(instr, ctx)
 
 		if VerificarInterrupcion(ctx.PID) {
 			Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
-			NotificarInterruptAlKernel(ctx, instr, "Replanificacion")
+			NotificarInterruptAlKernel(*ctx, instr, "Replanificacion")
 			return
 		}
 	}
@@ -265,6 +265,7 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 		}
 
 		InstruccionREAD(instr, ctx, pagina, offset)
+		ctx.PC++
 
 	case "write":
 		pagina, offset, err := BuscarNumeroPaginaYOffset(instr[1])
@@ -274,6 +275,7 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 		}
 
 		InstruccionWRITE(instr, ctx, pagina, offset)
+		ctx.PC++
 
 	case "goto":
 		var err error
@@ -282,17 +284,16 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 			Logger.Error("Error al convertir GOTO a entero", "error", err)
 			return
 		}
+		ctx.PC++
 
 	case "syscall":
-
 		LimpiarTLB()
 		LimpiarCache()
+		EnviarSyscallAlKernelYEsperar(ctx, instr) //revisar, deberían devolver error las 3 func
 
-		EnviarSyscallAlKernelYEsperar(*ctx, instr)
-		ctx.PC++ // Avanzar PC después de recibir confirmación
+		Logger.Debug("Syscall ejecutada, proceso detenido", "pid", ctx.PID, "pc", ctx.PC)
+		ctx.PC++
 
-		Logger.Debug("Syscall ejecutada, proceso detenido", "pid", ctx.PID)
-		return
 	case "invalida":
 		Logger.Warn("Instruccion desconocida", "tipo", instr[0])
 	}
@@ -345,7 +346,6 @@ func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int,
 
 	Logger.Info(fmt.Sprintf("PID: %d - Accion: LEER - Direccion Fisica: %d %d - Valor: %s", ctx.PID, marco, offset, contenido))
 	fmt.Printf("PID %d: Resultado de READ: %s\n", ctx.PID, string(contenido))
-	ctx.PC++
 }
 
 // Instrucción WRITE
@@ -374,7 +374,6 @@ func InstruccionWRITE(instr []string, ctx *globals.ContextoEjecucion, pagina int
 		}
 	}
 	Logger.Info(fmt.Sprintf("PID: %d - Acción: ESCRIBIR - Dirección Física: %d %d - Valor: %s", ctx.PID, marco, offset, instr[1]))
-	ctx.PC++
 }
 
 // Decode
@@ -415,7 +414,7 @@ func VerificarInterrupcion(pid int) bool {
 }
 
 // Syscalls al Kernel
-func EnviarSyscallAlKernelYEsperar(ctx globals.ContextoEjecucion, instr []string) {
+func EnviarSyscallAlKernelYEsperar(ctx *globals.ContextoEjecucion, instr []string) {
 	motivoFinal := TraducirMotivoSyscall(instr[0])
 
 	// Registrar canal de espera por PID
@@ -466,6 +465,8 @@ func EnviarSyscallAlKernelYEsperar(ctx globals.ContextoEjecucion, instr []string
 		"args1":  args1,
 		"args2":  args2,
 	}
+
+	Logger.Debug(fmt.Sprintf("Enviando Syscall a Kernel. Syscall: %s", instr[0]))
 	jsonBody, _ := json.Marshal(body)
 	resp, err := http.Post(fmt.Sprintf("http://%s:%d/resultado-cpu", globals.ConfigCPU.IPKernel, globals.ConfigCPU.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
 	if err != nil {
@@ -479,9 +480,9 @@ func EnviarSyscallAlKernelYEsperar(ctx globals.ContextoEjecucion, instr []string
 	// Espera bloqueante hasta que el Kernel responda con /continuar
 	<-canal
 
-	// ctx.PC++ // Avanzar PC después de recibir confirmación
+	//ctx.PC++ // Avanzar PC después de recibir confirmación
 
-	Logger.Debug("Syscall finalizada", "pid", ctx.PID)
+	Logger.Debug("Syscall finalizada", "pid", ctx.PID, "pc", ctx.PC)
 
 	// Limpiar canal
 	globals.CanalesMutex.Lock()

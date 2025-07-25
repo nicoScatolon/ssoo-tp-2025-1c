@@ -17,6 +17,5 @@ func main() {
 	http.HandleFunc("/resultado-cpu", utils.HandlerDeRespuestaCPU)
 
 	utils.IniciarServidor()
-	select {}
 
 }
