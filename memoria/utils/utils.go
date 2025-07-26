@@ -510,7 +510,7 @@ func EscribirDireccionFisica(w http.ResponseWriter, r *http.Request) {
 	globals.MetricasPorProceso[peticion.Pid].Escrituras++
 	globals.MutexMetricasPorProceso.Unlock()
 
-	Logger.Debug(fmt.Sprintf("## PID: %d - Escritura - Dir. Fisica: %d - Offset: %d - Byte: %d", peticion.Pid, peticion.Marco*globals.ClientConfig.PageSize, peticion.Offset, peticion.Byte))
+	Logger.Debug(fmt.Sprintf("## PID: %d - Escritura - Dir. Fisica: %d - Offset: %d - Byte: %s", peticion.Pid, peticion.Marco*globals.ClientConfig.PageSize, peticion.Offset, string(peticion.Byte)))
 	w.WriteHeader(http.StatusOK)
 }
 

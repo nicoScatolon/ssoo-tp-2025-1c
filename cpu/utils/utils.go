@@ -272,6 +272,7 @@ func ObtenerInstruccion(ctx globals.ContextoEjecucion) ([]string, error) {
 
 // Execute
 func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
+
 	if len(instr) == 0 {
 		Logger.Error("Instruccion vacia recibida", "pid", ctx.PID, "pc", ctx.PC)
 		return
@@ -291,13 +292,14 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 		ctx.PC++
 
 	case "read":
-		tamanio, err := strconv.Atoi(instr[2])
+		tamanio, err := strconv.Atoi(instr[2]) // ejemplo: string: 12 to int => tamanio = 12
 		if err != nil {
 			Logger.Error("Error al obtener el tamanio del ", "error", err)
 			return
 		}
 
 		pagina, base, err := BuscarNumeroPaginaYOffset(instr[1])
+		Logger.Debug(fmt.Sprintf("## PID: %d - READ - Pagina: %d - Base: %d - Tamanio: %d", ctx.PID, pagina, base, tamanio))
 		if err != nil {
 			Logger.Error("Error en la obtencion del vector pagina ", "error", err)
 			return
@@ -346,13 +348,18 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int, base int, tamanio int) {
 	var marco int
 	var contenido []byte
-	var offset = base + tamanio
+	var offset int
+
+	if base+tamanio > globals.ConfigCPU.PageSize {
+		Logger.Error("La base: %d + el tamanio: %d exceden el tamanio de una pagina: %d.")
+		return
+	}
 
 	if globals.ConfigCPU.CacheEntries > 0 {
 		if val, hit := LeerPaginaEnCache(ctx.PID, pagina, base, tamanio); hit {
 			contenido = val
 		} else {
-			marco, offset, err := TraducirDireccion(ctx.PID, pagina, offset) //pasa el pid y la DL
+			marco, offset, err := TraducirDireccion(ctx.PID, pagina, base) //pasa el pid y la DL
 			if err != nil {
 				Logger.Error("Error en traduccion MMU ", "error", err)
 				return
@@ -371,30 +378,31 @@ func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int,
 		}
 
 	} else {
-		marco, offset, err := TraducirDireccion(ctx.PID, pagina, offset) //pasa el pid y la DL
+		var err error
+		marco, offset, err = TraducirDireccion(ctx.PID, pagina, base) //pasa el pid y la DL
 		if err != nil {
 			Logger.Error("Error en traduccion MMU ", "error", err)
 			return
 		}
-		for i := 0; i < len(instr[2]); i++ {
-
-			byteDeContenido, err := LeerMemoria(ctx.PID, marco, offset) //lee un byte de memoria
+		for i := 0; i < tamanio; i++ {
+			byteDeContenido, err := LeerMemoria(ctx.PID, marco, offset+i) //lee un byte de memoria
 			if err != nil {
-				Logger.Error("Error escribiendo en memoria", "offset", offset, "error", err)
+				Logger.Error("Error escribiendo en memoria", "offset", base+i, "error", err)
 				return
 			}
 			contenido = append(contenido, byteDeContenido)
-			offset++
 		}
 	}
+	Logger.Info(fmt.Sprintf("PID: %d - Accion: LEER - Direccion Fisica: %d%d - Valor: %s", ctx.PID, marco, tamanio, contenido))
 
-	Logger.Info(fmt.Sprintf("PID: %d - Accion: LEER - Direccion Fisica: %d%d - Valor: %s", ctx.PID, marco, offset, contenido))
-	fmt.Printf("PID %d: Resultado de READ: %s\n", ctx.PID, string(contenido))
+	Logger.Debug(fmt.Sprintf("PID %d: Resultado de READ: %s", ctx.PID, string(contenido)))
 }
 
 // Instruccion WRITE
-func InstruccionWRITE(instr []string, ctx *globals.ContextoEjecucion, pagina int, offset int) {
+func InstruccionWRITE(instr []string, ctx *globals.ContextoEjecucion, pagina int, off int) {
 	var marco int
+	var offset = off
+
 	if globals.ConfigCPU.CacheEntries > 0 {
 		datos := instr[2]
 		err := AgregarACache(ctx.PID, pagina, []byte(datos), true, offset)
@@ -402,7 +410,8 @@ func InstruccionWRITE(instr []string, ctx *globals.ContextoEjecucion, pagina int
 			Logger.Error("Error al agregar a la cache", "error", err)
 		}
 	} else {
-		marco, offset, err := TraducirDireccion(ctx.PID, pagina, offset) //pasa el pid y la DL
+		var err error
+		marco, offset, err = TraducirDireccion(ctx.PID, pagina, offset) //pasa el pid y la DL
 		if err != nil {
 			Logger.Error("Error en traduccion MMU", "error", err)
 			return
@@ -597,6 +606,7 @@ func TraducirDireccion(pid int, numeroPagina int, desplazamiento int) (int, int,
 			globals.TLB[numeroPagina].Timestamp = time.Now()
 			globals.TLBMutex.Unlock()
 			Logger.Info(fmt.Sprintf("PID: %d - TLB HIT - Pagina: %d", pid, numeroPagina))
+			Logger.Debug(fmt.Sprintf("TLB HIT - Pagina: %d - Marco: %d - Desplazamiento: %d", numeroPagina, globals.TLB[numeroPagina].Marco, desplazamiento))
 			return globals.TLB[numeroPagina].Marco, desplazamiento, nil
 		}
 		globals.TLBMutex.Unlock()
@@ -624,24 +634,25 @@ func TraducirDireccion(pid int, numeroPagina int, desplazamiento int) (int, int,
 }
 
 func CalcularIndices(pagina int) ([]int, error) {
-	numLevel := globals.ConfigCPU.NumberOfLevels
-	cant_entradas_tabla := globals.ConfigCPU.EntriesPerPage
+	numLevel := globals.ConfigCPU.NumberOfLevels     // Por ejemplo 3
+	cantEntradas := globals.ConfigCPU.EntriesPerPage // Por ejemplo 4
 
 	indices := make([]int, numLevel)
-	for i := 0; i < numLevel; i++ {
-		indices[i] = (pagina / potenciaEnterosPos(cant_entradas_tabla, numLevel-i)) % cant_entradas_tabla
 
+	for i := numLevel - 1; i >= 0; i-- {
+		indices[i] = pagina % cantEntradas
+		pagina /= cantEntradas
 	}
 	return indices, nil
 }
 
-func potenciaEnterosPos(base int, exp int) int {
-	result := 1
-	for i := 0; i < exp; i++ {
-		result *= base
-	}
-	return result
-}
+// func potenciaEnterosPos(base int, exp int) int {
+// 	result := 1
+// 	for i := 0; i < exp; i++ {
+// 		result *= base
+// 	}
+// 	return result
+// }
 
 func SolicitarMarcoDesdeMemoria(pid int, indices []int) (int, error) {
 	url := fmt.Sprintf("http://%s:%d/obtener-marco", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
@@ -696,8 +707,6 @@ func AgregarATLB(pid int, pagina int, marco int) {
 	}
 
 	nuevaEntrada := &globals.EntradaTLB{
-		// PID:       pid,
-		// Pagina:    pagina,
 		Marco:         marco,
 		Timestamp:     time.Now(), // para LRU
 		TiempoDeCarga: time.Now(), // para FIFO
@@ -743,14 +752,14 @@ func LimpiarTLB() {
 	globals.TLBMutex.Unlock()
 }
 
-func LeerMemoria(pid int, marco int, offset int) (byte, error) {
+func LeerMemoria(pid int, marco int, tamanio int) (byte, error) {
 	url := fmt.Sprintf("http://%s:%d/leer-direccion-fisica", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
 
 	// Armar el request
 	body, _ := json.Marshal(map[string]interface{}{
 		"pid":    pid,
 		"marco":  marco,
-		"offset": offset,
+		"offset": tamanio,
 	})
 
 	// Enviar POST
@@ -769,10 +778,10 @@ func LeerMemoria(pid int, marco int, offset int) (byte, error) {
 
 	// Estructura con todos los datos esperados
 	var result struct {
-		PID    int `json:"pid"`
-		Marco  int `json:"marco"`
-		Offset int `json:"offset"`
-		Byte   int `json:"byte"` // Llega como int desde JSON
+		PID     int `json:"pid"`
+		Marco   int `json:"marco"`
+		Tamanio int `json:"offset"`
+		Byte    int `json:"byte"` // Llega como int desde JSON
 	}
 
 	// Decodificar
@@ -782,14 +791,16 @@ func LeerMemoria(pid int, marco int, offset int) (byte, error) {
 	}
 
 	// Validar que la respuesta coincida con lo pedido
-	if result.PID != pid || result.Marco != marco || result.Offset != offset {
+	if result.PID != pid || result.Marco != marco || result.Tamanio != tamanio {
 		Logger.Error("Datos inconsistentes en respuesta de Memoria",
 			"esperado_pid", pid, "recibido_pid", result.PID,
 			"esperado_marco", marco, "recibido_marco", result.Marco,
-			"esperado_offset", offset, "recibido_offset", result.Offset,
+			"esperado_offset", tamanio, "recibido_offset", result.Tamanio,
 		)
 		return 0, fmt.Errorf("datos de respuesta no coinciden con lo solicitado")
 	}
+
+	Logger.Debug("Lectura de memoria exitosa", "pid", pid, "marco", marco, "offset", tamanio, "byte", string(byte(result.Byte)))
 
 	return byte(result.Byte), nil
 }
@@ -819,7 +830,7 @@ func EscribirEnMemoria(pid int, marco int, offset int, data byte) error {
 		Logger.Error("Respuesta de Memoria con error", "status", resp.StatusCode, "body", string(bodyBytes))
 		return fmt.Errorf("error desde Memoria: %s", string(bodyBytes))
 	}
-	Logger.Debug("Escritura en memoria exitosa", "pid", pid, "marco", marco, "offset", offset, "data", data)
+	Logger.Debug("Escritura en memoria exitosa", "pid", pid, "marco", marco, "offset", offset, "data", string(data))
 	return nil
 }
 
