@@ -1400,18 +1400,26 @@ func EnviarAContinuarCPU(cpu *CPU, pid int, findeproceso bool) {
 		PID          int  `json:"pid"`
 		FinDeProceso bool `json:"findeproceso"`
 	}
+
+	data.PID = pid
+	data.FinDeProceso = findeproceso
+
 	body, err := json.Marshal(data)
 	if err != nil {
 		Logger.Error(fmt.Sprintf("Error al serializar JSON: %s", err))
 		return
 	}
+
 	url := fmt.Sprintf("http://%s:%d/continuar", cpu.IP, cpu.Puerto)
+	Logger.Debug(fmt.Sprintf("Valor terminado en kernel: %v", data.FinDeProceso))
+
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
 		Logger.Error(fmt.Sprintf("Error al enviar confirmacion a CPU %s: %s\n", cpu.ID, err))
 		return
 	}
 	defer resp.Body.Close()
+
 	Logger.Debug(fmt.Sprintf("Enviando confirmacion exitosa de syscall ejecutada por PID%d a CPU %s\n", pid, cpu.ID))
 }
 

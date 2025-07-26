@@ -467,7 +467,7 @@ func EnviarRespuestaLectura(w http.ResponseWriter, pid int, marco int, offset in
 	}
 }
 
-// --- Escribir Direccion Fisica ---
+// --- Escribir Direccion Fisica (Escribir por Bytes) ---
 func EscribirDireccionFisica(w http.ResponseWriter, r *http.Request) {
 	var peticion struct {
 		Pid    int  `json:"pid"`
@@ -487,6 +487,7 @@ func EscribirDireccionFisica(w http.ResponseWriter, r *http.Request) {
 		globals.MutexTablasDeMemoria.Unlock()
 		return
 	}
+
 	globals.MutexTablasDeMemoria.Unlock()
 
 	marcoContenido, err := ObtenerMarco(peticion.Marco)

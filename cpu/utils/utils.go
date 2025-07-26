@@ -16,7 +16,7 @@ import (
 	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 )
 
-// Inicialización y Configuración
+// Inicializacion y Configuracion
 func LevantarServidorHTTP(puerto int, mux *http.ServeMux) {
 
 	Logger.Debug("CPU escuchando en el puerto", "puerto", puerto)
@@ -31,7 +31,7 @@ func IniciarConfiguracionCPU(identificadorCPU string) {
 
 	configFile, err := os.Open("./configsCPU/config.json")
 	if err != nil {
-		fmt.Println("Error al abrir config:", err) // Usá fmt si Logger no está disponible aún
+		fmt.Println("Error al abrir config:", err) // Usa fmt si Logger no esta disponible aun
 		panic(err)
 	}
 	defer configFile.Close()
@@ -87,7 +87,7 @@ func EnviarHandshake(ip string, puerto int, handshake globals.Handshake) error {
 // Logger
 var Logger *slog.Logger
 
-// Inicializa el logger global con consola coloreada + archivo específico por CPU
+// Inicializa el logger global con consola coloreada + archivo especifico por CPU
 func ConfigurarLogger(identificador string) {
 	logLevel := parsearNivel(globals.ConfigCPU.LogLevel)
 
@@ -178,19 +178,19 @@ func HandleInterrupt(w http.ResponseWriter, r *http.Request) {
 		canal = make(chan struct{}, 1)
 		globals.Interrupciones[datos.PID] = canal
 	}
-	// enviar interrupción
+	// enviar interrupcion
 	select {
 	case canal <- struct{}{}:
 		Logger.Debug("Señal de interrupcion enviada", "pid", datos.PID)
 	default:
-		// Si ya había una interrupción pendiente, no hacemos nada
+		// Si ya habia una interrupcion pendiente, no hacemos nada
 	}
 	globals.InterrupcionesMutex.Unlock()
 
 	Logger.Info("## Llega interrupcion al puerto Interrupt")
 
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("Interrupción recibida"))
+	w.Write([]byte("Interrupcion recibida"))
 }
 
 func HandleContinuar(w http.ResponseWriter, r *http.Request) {
@@ -209,7 +209,7 @@ func HandleContinuar(w http.ResponseWriter, r *http.Request) {
 	globals.CanalesMutex.Unlock()
 
 	if existe {
-		canal <- datos.PID // desbloquear canal
+		canal <- datos // desbloquear canal
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("OK"))
 	} else {
@@ -218,20 +218,28 @@ func HandleContinuar(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Ciclo de Instrucción
+// Ciclo de Instruccion
 func EjecutarProceso(ctx *globals.ContextoEjecucion) {
+	globals.TERMINADO = false
 	for {
-		instr, err := ObtenerInstruccion(*ctx)
-		if err != nil {
-			Logger.Error("Error al obtener instruccion", "error", err)
-			panic(err)
-		}
-		EjecutarInstruccion(instr, ctx)
+		if !globals.TERMINADO {
+			instr, err := ObtenerInstruccion(*ctx)
+			if err != nil {
+				Logger.Error("Error al obtener instruccion", "error", err)
+				panic(err)
+			}
+			EjecutarInstruccion(instr, ctx)
 
-		if VerificarInterrupcion(ctx.PID) {
-			Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
-			NotificarInterruptAlKernel(*ctx, instr, "Replanificacion")
-			return
+			if VerificarInterrupcion(ctx.PID) {
+				Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
+				NotificarInterruptAlKernel(*ctx, instr, "Replanificacion")
+				return
+			}
+		} else {
+			if globals.TERMINADO {
+				Logger.Debug(fmt.Sprintf("Ejecutando proceso exit valor: %v", globals.TERMINADO))
+				return
+			}
 		}
 	}
 }
@@ -243,6 +251,7 @@ func ObtenerInstruccion(ctx globals.ContextoEjecucion) ([]string, error) {
 		"pid":            ctx.PID,
 		"nroInstruccion": ctx.PC,
 	})
+
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
@@ -282,7 +291,8 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 		ctx.PC++
 
 	case "read":
-		pagina, offset, err := BuscarNumeroPaginaYOffset(instr[1])
+		pagina, offset, err := BuscarNumeroPaginaYOffset(instr[2])
+
 		if err != nil {
 			Logger.Error("Error en la obtencion del vector pagina ", "error", err)
 			return
@@ -306,19 +316,19 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 			Logger.Error("Error al convertir GOTO a entero", "error", err)
 			return
 		}
-		ctx.PC++
 
 	case "syscall":
-		LimpiarTLB()
-		LimpiarCache()
+		// LimpiarTLB()
+		// LimpiarCache()
 		ctx.PC++
-		EnviarSyscallAlKernelYEsperar(ctx, instr) //revisar, deberian devolver error las 3 func
+		EnviarSyscallAlKernelYEsperar(ctx, instr) //revisar, deberian manejar errores las 3 func
 		Logger.Debug("Syscall ejecutada, proceso detenido", "pid", ctx.PID, "pc", ctx.PC)
 
 	case "syscall-exit":
 		LimpiarTLB()
 		LimpiarCache()
 		// <- FinProceso
+		// ctx.PC++
 		EnviarSyscallAlKernelYEsperar(ctx, instr) //revisar, deberian devolver error las 3 func
 		Logger.Debug("Syscall ejecutada, proceso detenido", "pid", ctx.PID, "pc", ctx.PC)
 
@@ -327,7 +337,7 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 	}
 }
 
-// Instrucción READ
+// Instruccion READ
 func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int, offset int) {
 	var marco int
 	var contenido []byte
@@ -348,7 +358,7 @@ func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int,
 				return
 			}
 
-			err = AgregarACache(ctx.PID, pagina, contenido, false)
+			err = AgregarACache(ctx.PID, pagina, contenido, false, offset)
 			if err != nil {
 				Logger.Error("Error al agregar a la cache", "error", err)
 			}
@@ -372,23 +382,23 @@ func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int,
 		}
 	}
 
-	Logger.Info(fmt.Sprintf("PID: %d - Accion: LEER - Direccion Fisica: %d %d - Valor: %s", ctx.PID, marco, offset, contenido))
+	Logger.Info(fmt.Sprintf("PID: %d - Accion: LEER - Direccion Fisica: %d%d - Valor: %s", ctx.PID, marco, offset, contenido))
 	fmt.Printf("PID %d: Resultado de READ: %s\n", ctx.PID, string(contenido))
 }
 
-// Instrucción WRITE
+// Instruccion WRITE
 func InstruccionWRITE(instr []string, ctx *globals.ContextoEjecucion, pagina int, offset int) {
 	var marco int
 	if globals.ConfigCPU.CacheEntries > 0 {
 		datos := instr[2]
-		err := AgregarACache(ctx.PID, pagina, []byte(datos), true)
+		err := AgregarACache(ctx.PID, pagina, []byte(datos), true, offset)
 		if err != nil {
 			Logger.Error("Error al agregar a la cache", "error", err)
 		}
 	} else {
 		marco, offset, err := TraducirDireccion(ctx.PID, pagina, offset) //pasa el pid y la DL
 		if err != nil {
-			Logger.Error("Error en traducción MMU", "error", err)
+			Logger.Error("Error en traduccion MMU", "error", err)
 			return
 		}
 
@@ -401,7 +411,7 @@ func InstruccionWRITE(instr []string, ctx *globals.ContextoEjecucion, pagina int
 			offset++
 		}
 	}
-	Logger.Info(fmt.Sprintf("PID: %d - Acción: ESCRIBIR - Dirección Física: %d %d - Valor: %s", ctx.PID, marco, offset, instr[2]))
+	Logger.Info(fmt.Sprintf("PID: %d - Accion: ESCRIBIR - Direccion Fisica: %d%d - Valor: %s", ctx.PID, marco, offset, instr[2]))
 }
 
 // Decode
@@ -449,7 +459,7 @@ func EnviarSyscallAlKernelYEsperar(ctx *globals.ContextoEjecucion, instr []strin
 
 	// Registrar canal de espera por PID
 	globals.CanalesMutex.Lock()
-	canal := make(chan int)
+	canal := make(chan globals.Continuar)
 	globals.CanalesContinuar[ctx.PID] = canal
 	globals.CanalesMutex.Unlock()
 
@@ -508,7 +518,12 @@ func EnviarSyscallAlKernelYEsperar(ctx *globals.ContextoEjecucion, instr []strin
 	Logger.Debug("Esperando confirmacion de Kernel para continuar", "pid", ctx.PID)
 
 	// Espera bloqueante hasta que el Kernel responda con /continuar
-	<-canal
+	resultado := <-canal
+	Logger.Debug(fmt.Sprintf("Valor esperado de kernel:%v", resultado.FinDeProceso))
+	if resultado.FinDeProceso {
+		globals.TERMINADO = true
+		Logger.Debug(fmt.Sprintf("Valor terminado%v: ", globals.TERMINADO))
+	}
 
 	Logger.Debug("Syscall finalizada", "pid", ctx.PID, "pc", ctx.PC)
 
@@ -554,7 +569,7 @@ func NotificarInterruptAlKernel(ctx globals.ContextoEjecucion, instr []string, m
 	Logger.Debug("Notificado al Kernel", "pid", ctx.PID, "pc", ctx.PC, "motivo", motivo)
 }
 
-// MMU, TLB y Caché
+// MMU, TLB y Cache
 func BuscarNumeroPaginaYOffset(dirLogica string) (int, int, error) {
 	direccionLogica, err := strconv.Atoi(dirLogica)
 	if err != nil {
@@ -834,7 +849,7 @@ func PedirPaginaCompleta(pid int, marco int, offset int) ([]byte, error) {
 		return nil, err
 	}
 
-	Logger.Info(fmt.Sprintf("PID: <%d> - Accion: <LEER> - Direccion Fisica: <%d %d> - Valor: <%s>", pid, marco, offset, data))
+	Logger.Info(fmt.Sprintf("PID: <%d> - Accion: <LEER> - Direccion Fisica: <%d%d> - Valor: <%s>", pid, marco, offset, data))
 
 	return data, nil
 }
@@ -866,7 +881,7 @@ func EscribirPaginaCompleta(pid int, marco int, offset int, contenido []byte) er
 		return fmt.Errorf("error desde Memoria: %s", string(bodyBytes))
 	}
 
-	Logger.Info(fmt.Sprintf("PID: <%d> - Accion: <ESCRIBIR> - Direccion Fisica: <%d %d> - Valor: <%s>", pid, marco, offset, contenido))
+	Logger.Info(fmt.Sprintf("PID: <%d> - Accion: <ESCRIBIR> - Direccion Fisica: <%d%d> - Valor: <%s>", pid, marco, offset, contenido))
 	return nil
 }
 
@@ -882,15 +897,16 @@ func LeerPaginaEnCache(pid int, pagina int, offset int) ([]byte, bool) {
 		Logger.Info(fmt.Sprintf("PID: %d - Cache Hit - Pagina: %d", pid, pagina))
 
 		time.Sleep(time.Duration(globals.ConfigCPU.CacheDelay) * time.Millisecond) // Simular latencia de cache
-
-		return globals.Cache[pagina].Contenido, true
+		fragmento := globals.Cache[pagina].Contenido[:offset+1]
+		Logger.Debug(fmt.Sprintf("Pagina: %d - Offset: %d - Contenido de la lectura %s", pagina, offset, fragmento))
+		return fragmento, true
 	} else {
 		Logger.Info(fmt.Sprintf("PID: %d - Cache Miss - Pagina: %d", pid, pagina))
 	}
 	return nil, false
 }
 
-func AgregarACache(pid int, pagina int, contenido []byte, modificado bool) error {
+func AgregarACache(pid int, pagina int, contenido []byte, modificado bool, offset int) error { //offset para actualizar pagina
 	globals.CacheMutex.Lock()
 	defer globals.CacheMutex.Unlock()
 
@@ -904,6 +920,15 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool) error
 		return fmt.Errorf("contenido de la pagina excede el tamanio maximo permitido: %d bytes", globals.ConfigCPU.PageSize)
 	}
 
+	if ExisteEnCache(pagina) {
+		err := ActualizarPaginaEnCache(pagina, offset, contenido)
+		if err != nil {
+			Logger.Error("No se pudo actualizar la pagina en cache", "pagina", pagina, "error", err)
+		}
+		return nil
+	}
+
+	Logger.Debug(fmt.Sprintf("Pagina: %d no esta en cache", pagina))
 	nuevaEntrada := &globals.EntradaCache{
 		Contenido:  contenido,
 		Modificado: modificado,
@@ -916,7 +941,7 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool) error
 		Logger.Debug(fmt.Sprintf("Contenido: %s, Pagina%p", globals.Cache[pagina].Contenido, globals.Cache[pagina]))
 		//Esta guardado
 	} else {
-		// Hay que reemplazar una página
+		// Hay que reemplazar una pagina
 		switch globals.ConfigCPU.CacheReplacement {
 		case "CLOCK":
 			err := AlgoritmoClock(pid, pagina, nuevaEntrada)
@@ -943,6 +968,39 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool) error
 	return nil
 }
 
+func ExisteEnCache(pagina int) bool {
+	if globals.Cache[pagina] != nil {
+		return true
+	} else {
+		return false
+	}
+}
+
+func ActualizarPaginaEnCache(pagina int, offset int, nuevoContenido []byte) error {
+	if offset < 0 || offset >= globals.ConfigCPU.PageSize {
+		return fmt.Errorf("offset invalido: %d", offset)
+	}
+	if offset+len(nuevoContenido) > globals.ConfigCPU.PageSize {
+		return fmt.Errorf("el contenido + offset excede el tamanio de pagina")
+	}
+
+	entrada, existe := globals.Cache[pagina]
+	if !existe || entrada == nil {
+		return fmt.Errorf("la pagina %d no existe en la cache", pagina)
+	}
+
+	for i := 0; i < len(nuevoContenido); i++ {
+		entrada.Contenido[offset+i] = nuevoContenido[i]
+	}
+
+	entrada.Modificado = true
+	entrada.Uso = true
+
+	Logger.Debug("Pagina actualizada en cache", "pagina", pagina, "offset", offset, "contenido", string(nuevoContenido))
+
+	return nil
+}
+
 func AlgoritmoClock(pid int, pagina int, nuevaEntrada *globals.EntradaCache) error {
 	for {
 		idx := globals.PunteroClock % len(globals.OrdenCache)
@@ -952,9 +1010,9 @@ func AlgoritmoClock(pid int, pagina int, nuevaEntrada *globals.EntradaCache) err
 		if entrada.Uso {
 			entrada.Uso = false
 		} else {
-			// Si está modificada hay que escribirla en memoria
+			// Si esta modificada hay que escribirla en memoria
 			if entrada.Modificado {
-				marco, _, err := TraducirDireccion(pid, pag, 0) // Asegurarse de que la página esté en memoria
+				marco, _, err := TraducirDireccion(pid, pag, 0) // Asegurarse de que la pagina este en memoria
 				if err != nil {
 					return fmt.Errorf("error traduciendo direccion: %w", err)
 				}
@@ -964,7 +1022,7 @@ func AlgoritmoClock(pid int, pagina int, nuevaEntrada *globals.EntradaCache) err
 				}
 				Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Pagina: %d - Frame: %d", pid, pag, marco))
 			}
-			// Reemplazar la página
+			// Reemplazar la pagina
 			ReemplazarPagina(idx, pag, pagina, nuevaEntrada)
 			return nil
 		}
@@ -988,13 +1046,13 @@ func AlgoritmoClockModificado(pid int, pagina int, nuevaEntrada *globals.Entrada
 				if paso == 2 {
 					if !entrada.Uso && entrada.Modificado {
 						// 0 1
-						marco, _, err := TraducirDireccion(pid, pag, 0) // Asegurarse de que la página esté en memoria
+						marco, _, err := TraducirDireccion(pid, pag, 0) // Asegurarse de que la pagina este en memoria
 						if err != nil {
-							return fmt.Errorf("error traduciendo dirección: %w", err)
+							return fmt.Errorf("error traduciendo direccion: %w", err)
 						}
 						err = EscribirPaginaCompleta(pid, marco, 0, entrada.Contenido)
 						if err != nil {
-							return fmt.Errorf("error escribiendo página modificada a memoria: %w", err)
+							return fmt.Errorf("error escribiendo pagina modificada a memoria: %w", err)
 						}
 						ReemplazarPagina(idx, pag, pagina, nuevaEntrada)
 						Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Pagina: %d - Frame: %d", pid, pag, marco))
@@ -1002,7 +1060,7 @@ func AlgoritmoClockModificado(pid int, pagina int, nuevaEntrada *globals.Entrada
 
 					}
 					if entrada.Uso && entrada.Modificado {
-						// 1 1 → poner Uso = false, pero no reemplazar aún
+						// 1 1 → poner Uso = false, pero no reemplazar aun
 						entrada.Uso = false
 					}
 				}

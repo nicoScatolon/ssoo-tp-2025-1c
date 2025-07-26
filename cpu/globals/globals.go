@@ -39,6 +39,8 @@ type ContextoEjecucion struct {
 	PC  int `json:"pc"`
 }
 
+var TERMINADO = false // Indica si el CPU ha terminado su ejecución
+
 type Instruccion struct {
 	Tipo        string `json:"tipo"`                     //Tipo de instrucción: NOOP, READ, WRITE, GOTO, IO, INIT_PROC, DUMP_MEMORY, EXIT
 	NombreArch  string `json:"nombre_archivo,omitempty"` //Nombre del archivo De instrucciones
@@ -65,11 +67,15 @@ type PeticionMarco struct {
 	PID     int   `json:"pid"`
 	Indices []int `json:"indices"`
 }
+type Continuar struct {
+	PID          int  `json:"pid"`
+	FinDeProceso bool `json:"findeproceso"`
+}
 
 // Vectores y maps globales
-var TLB = make(map[int]*EntradaTLB)           // clave: número de página
-var Cache = make(map[int]*EntradaCache)       // clave: número de página
-var CanalesContinuar = make(map[int]chan int) // PID → canal (con motivo)
+var TLB = make(map[int]*EntradaTLB)                 // clave: número de página
+var Cache = make(map[int]*EntradaCache)             // clave: número de página
+var CanalesContinuar = make(map[int]chan Continuar) // PID → canal (con motivo)
 var Interrupciones = make(map[int]chan struct{})
 
 // Estas deberían llevar mutex??
