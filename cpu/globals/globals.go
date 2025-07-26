@@ -72,6 +72,13 @@ type Continuar struct {
 	FinDeProceso bool `json:"findeproceso"`
 }
 
+type ParametrosLectura struct {
+	PagInicio    int
+	PagEnd       int
+	OffsetInicio int
+	OffsetEnd    int
+}
+
 // Vectores y maps globales
 var TLB = make(map[int]*EntradaTLB)                 // clave: número de página
 var Cache = make(map[int]*EntradaCache)             // clave: número de página

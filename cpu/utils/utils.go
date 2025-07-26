@@ -291,13 +291,18 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 		ctx.PC++
 
 	case "read":
-		pagina, offset, err := BuscarNumeroPaginaYOffset(instr[2])
+		tamanio, err := strconv.Atoi(instr[2])
+		if err != nil {
+			Logger.Error("Error al obtener el tamanio del ", "error", err)
+			return
+		}
 
+		pagina, base, err := BuscarNumeroPaginaYOffset(instr[1])
 		if err != nil {
 			Logger.Error("Error en la obtencion del vector pagina ", "error", err)
 			return
 		}
-		InstruccionREAD(instr, ctx, pagina, offset)
+		InstruccionREAD(instr, ctx, pagina, base, tamanio)
 		ctx.PC++
 
 	case "write":
@@ -338,12 +343,13 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 }
 
 // Instruccion READ
-func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int, offset int) {
+func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int, base int, tamanio int) {
 	var marco int
 	var contenido []byte
+	var offset = base + tamanio
 
 	if globals.ConfigCPU.CacheEntries > 0 {
-		if val, hit := LeerPaginaEnCache(ctx.PID, pagina, offset); hit {
+		if val, hit := LeerPaginaEnCache(ctx.PID, pagina, base, tamanio); hit {
 			contenido = val
 		} else {
 			marco, offset, err := TraducirDireccion(ctx.PID, pagina, offset) //pasa el pid y la DL
@@ -885,7 +891,7 @@ func EscribirPaginaCompleta(pid int, marco int, offset int, contenido []byte) er
 	return nil
 }
 
-func LeerPaginaEnCache(pid int, pagina int, offset int) ([]byte, bool) {
+func LeerPaginaEnCache(pid int, pagina int, base int, offset int) ([]byte, bool) {
 	Logger.Debug(fmt.Sprintf("Intentando leer cache - Pagina: %d - Contenido actual en cache: %s", pagina, globals.Cache[pagina].Contenido))
 
 	globals.CacheMutex.Lock()
@@ -897,7 +903,7 @@ func LeerPaginaEnCache(pid int, pagina int, offset int) ([]byte, bool) {
 		Logger.Info(fmt.Sprintf("PID: %d - Cache Hit - Pagina: %d", pid, pagina))
 
 		time.Sleep(time.Duration(globals.ConfigCPU.CacheDelay) * time.Millisecond) // Simular latencia de cache
-		fragmento := globals.Cache[pagina].Contenido[:offset+1]
+		fragmento := globals.Cache[pagina].Contenido[base : base+offset+1]
 		Logger.Debug(fmt.Sprintf("Pagina: %d - Offset: %d - Contenido de la lectura %s", pagina, offset, fragmento))
 		return fragmento, true
 	} else {
@@ -930,10 +936,12 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool, offse
 
 	Logger.Debug(fmt.Sprintf("Pagina: %d no esta en cache", pagina))
 	nuevaEntrada := &globals.EntradaCache{
-		Contenido:  contenido,
+		Contenido:  make([]byte, globals.ConfigCPU.PageSize),
 		Modificado: modificado,
 		Uso:        true,
 	}
+	copy(nuevaEntrada.Contenido, contenido)
+
 	Logger.Debug(fmt.Sprintf("Agregando a cache - Pagina: %d - Contenido: %s - Puntero: %p", pagina, contenido, nuevaEntrada))
 	if len(globals.Cache) < globals.ConfigCPU.CacheEntries {
 		globals.Cache[pagina] = nuevaEntrada
