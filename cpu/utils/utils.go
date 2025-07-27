@@ -155,7 +155,22 @@ func HandleDispatch(w http.ResponseWriter, r *http.Request) {
 
 	Logger.Debug("Recibido proceso", "pid", ctx.PID, "pc", ctx.PC)
 
-	go EjecutarProceso(&ctx)
+	// Leer el PID actual de forma segura
+	globals.ContextoActualPIDMutex.RLock()
+	procesoActual := globals.ContextoActualPID
+	globals.ContextoActualPIDMutex.RUnlock()
+	Logger.Debug(fmt.Sprintf("Proceso Actual <%d>", procesoActual))
+
+	if procesoActual == -1 || ctx.PID != procesoActual {
+		// GuardarPaginasDeCacheEnMemoria(ctx.PID)
+		LimpiarTLB()
+		LimpiarCache()
+		go EjecutarProceso(&ctx)
+		Logger.Debug(fmt.Sprintf("Entrando con pid <%d>", ctx.PID))
+	} else {
+		Logger.Debug("Proceso ya en ejecución, no se lanza nuevamente", "pid", ctx.PID)
+	}
+
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
 }
@@ -218,6 +233,12 @@ func HandleContinuar(w http.ResponseWriter, r *http.Request) {
 
 // Ciclo de Instruccion
 func EjecutarProceso(ctx *globals.ContextoEjecucion) {
+	globals.ContextoActualPIDMutex.Lock()
+	globals.ContextoActualPID = ctx.PID
+	globals.ContextoActualPIDMutex.Unlock()
+
+	Logger.Debug(fmt.Sprintf("Proceso Actual <%d>", globals.ContextoActualPID))
+
 	globals.TERMINADO = false
 	// <-EjecutarInstrucion (?
 	for {
@@ -231,6 +252,7 @@ func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 			EjecutarInstruccion(instr, ctx)
 
 			if VerificarInterrupcion(ctx.PID) {
+				// GuardarPaginasDeCacheEnMemoria(ctx.PID)
 				LimpiarTLB()
 				LimpiarCache()
 				Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
@@ -525,8 +547,8 @@ func EnviarSyscallAlKernelYEsperar(ctx *globals.ContextoEjecucion, instr []strin
 	// Registrar canal de espera por PID
 	globals.CanalesMutex.Lock()
 	canal := make(chan globals.Continuar)
-    	globals.CanalesContinuar[ctx.PID] = canal
-		globals.CanalesMutex.Unlock()
+	globals.CanalesContinuar[ctx.PID] = canal
+	globals.CanalesMutex.Unlock()
 
 	body := map[string]interface{}{
 		"pid":    ctx.PID,
@@ -626,7 +648,8 @@ func BuscarNumeroPaginaYOffset(dirLogica string) (int, int, error) {
 	return numeroPagina, desplazamiento, nil
 }
 
-func TraducirDireccion(pid int, numeroPagina int, desplazamiento int) (int, int, error) { //traducir de DL a DF
+// Traduce DL a DF (devuelve: marco, desplazamiento, error)
+func TraducirDireccion(pid int, numeroPagina int, desplazamiento int) (int, int, error) {
 	// Intentar TLB
 	if globals.ConfigCPU.TLBEntries > 0 {
 		globals.TLBMutex.Lock()
@@ -931,11 +954,12 @@ func EscribirPaginaCompleta(pid int, marco int, offset int, contenido []byte) er
 }
 
 func LeerPaginaEnCache(pid int, pagina int, base int, offset int) ([]byte, bool) {
-	Logger.Debug(fmt.Sprintf("Intentando leer cache - Pagina: %d - Contenido actual en cache: %s", pagina, globals.Cache[pagina].Contenido))
 
 	globals.CacheMutex.Lock()
 	defer globals.CacheMutex.Unlock()
-	Logger.Debug(fmt.Sprintf("Valor %p: ", globals.Cache[pagina]))
+	//Logger.Debug(fmt.Sprintf("Valor %p: ", globals.Cache[pagina]))
+
+	//Logger.Debug(fmt.Sprintf("Intentando leer cache - Pagina: %d - Contenido actual en cache: %s", pagina, globals.Cache[pagina].Contenido))
 
 	if nil != globals.Cache[pagina] {
 		globals.Cache[pagina].Uso = true
@@ -964,8 +988,9 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool, offse
 		Logger.Error("Contenido de la pagina excede el tamanio maximo permitido", "tamanio", len(contenido), "maximo", globals.ConfigCPU.PageSize)
 		return fmt.Errorf("contenido de la pagina excede el tamanio maximo permitido: %d bytes", globals.ConfigCPU.PageSize)
 	}
-
+	Logger.Debug("Se quedo afuera?")
 	if ExisteEnCache(pagina) {
+		Logger.Debug("Se quedo adentro?")
 		err := ActualizarPaginaEnCache(pagina, offset, contenido)
 		if err != nil {
 			Logger.Error("No se pudo actualizar la pagina en cache", "pagina", pagina, "error", err)
@@ -1129,4 +1154,27 @@ func LimpiarCache() {
 	globals.CacheMutex.Lock()
 	globals.Cache = make(map[int]*globals.EntradaCache)
 	globals.CacheMutex.Unlock()
+}
+
+func GuardarPaginasDeCacheEnMemoria(pid int) error {
+	globals.CacheMutex.Lock()
+	defer globals.CacheMutex.Unlock()
+
+	for pagina, entrada := range globals.Cache {
+		if entrada.Modificado {
+			marco, _, err := TraducirDireccion(pid, pagina, 0)
+			if err != nil {
+				Logger.Error("Error traduciendo direccion al guardar paginas de cache", "error", err)
+				return fmt.Errorf("error traduciendo direccion al guardar paginas de cache: %w", err)
+			}
+			err = EscribirPaginaCompleta(pid, marco, 0, entrada.Contenido)
+			if err != nil {
+				Logger.Error("Error escribiendo pagina modificada a memoria al guardar paginas de cache", "error", err)
+				return fmt.Errorf("error escribiendo pagina modificada a memoria al guardar paginas de cache: %w", err)
+			}
+			Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Pagina: %d - Frame: %d", pid, pagina, marco))
+		}
+	}
+
+	return nil
 }

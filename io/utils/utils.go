@@ -16,13 +16,13 @@ import (
 	"github.com/sisoputnfrba/tp-golang/io/globals"
 	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 )
+
 // MODULO IO
 
 //1) envio nombre, ip y puerto del IO al Kernel
 //2) recibo pid y tiempo
-//3) envio mensaje de finalización al Kernel, (pid, nombre y bool (1 si finalizó, 0 si no finalizó))
+//3) envio mensaje de finalizacion al Kernel, (pid, nombre y bool (1 si finalizo, 0 si no finalizo))
 
-// Handshake con el Kernel, debería llamar a un handle??
 func RealizarHandshakeInicial() {
 	handshake := globals.HandshakeInicial{
 		Nombre: globals.NombreIO,
@@ -63,37 +63,18 @@ func EnviarHandshakeKernel(handshake globals.HandshakeInicial) error {
 	return nil
 }
 
-func EscucharFinalizacionControlada(cancel context.CancelFunc) {
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-
-	sig := <-sigs
-	Logger.Debug("Senial recibida", "signal", sig.String())
-
-	if !globals.HaySolicitudActiva {
-		Logger.Debug("No hay solicitud activa, finalizando sin notificar al Kernel")
-		cancel()
-		return
-	}
-
-	if err := NotificarFinIO(false); err != nil {
-		Logger.Error("Error notificando fin de IO", "error", err)
-	}
-	Logger.Debug("Finalizando IO de forma controlada")
-
-	cancel()
-}
-
 func SolicitudEjecucionHandler(w http.ResponseWriter, r *http.Request) {
 	var solicitud globals.SolicitudIO
 
+	globals.MutexSolicitud.Lock()
 	if globals.HaySolicitudActiva {
+		globals.MutexSolicitud.Unlock()
 		http.Error(w, "Ya hay una solicitud de IO en curso", http.StatusConflict)
 		Logger.Warn("Solicitud rechazada: ya hay una solicitud activa")
 		return
 	}
+	globals.MutexSolicitud.Unlock()
 
-	// Intentamos decodificar el JSON recibido en el cuerpo de la solicitud HTTP
 	if err := json.NewDecoder(r.Body).Decode(&solicitud); err != nil {
 		http.Error(w, "Error al decodificar la solicitud", http.StatusBadRequest)
 		Logger.Error("Error al decodificar JSON", "error", err)
@@ -101,26 +82,50 @@ func SolicitudEjecucionHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 
-	// Guardamos la solicitud para poder usarla en la finalización controlada
+	globals.MutexSolicitud.Lock()
 	globals.SolicitudGuardada = solicitud
 	globals.HaySolicitudActiva = true
+	globals.MutexSolicitud.Unlock()
 
-	// Log de inicio de I/O
 	Logger.Info(fmt.Sprintf("PID %d - Inicio de IO - Tiempo: %d", solicitud.PID, solicitud.Tiempo))
 
-	// Simulación del tiempo de I/O
-	time.Sleep(time.Duration(solicitud.Tiempo) * time.Millisecond)
-
-	// Log de fin de I/O
-	Logger.Info(fmt.Sprintf("PID %d - Fin de IO", solicitud.PID))
-
-	// Notificación explícita al Kernel
-	if err := NotificarFinIO(true); err != nil {
-		Logger.Error("Error notificando fin de IO al Kernel", "error", err)
+	select {
+	case <-time.After(time.Duration(solicitud.Tiempo) * time.Millisecond):
+		Logger.Info(fmt.Sprintf("PID %d - Fin de IO", solicitud.PID))
+		if err := NotificarFinIO(true); err != nil {
+			Logger.Error("Error notificando fin de IO al Kernel", "error", err)
+		}
+	case <-globals.CtxGlobal.Done():
+		Logger.Warn(fmt.Sprintf("PID %d - IO interrumpido por senial de cierre", solicitud.PID))
+		// No se notifica al kernel aqui, porque ya lo hace EscucharFinalizacionControlada
+		return
 	}
 
-	// Respuesta de éxito
 	w.WriteHeader(http.StatusOK)
+}
+
+func EscucharFinalizacionControlada(cancel context.CancelFunc) {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+
+	sig := <-sigs
+	Logger.Debug("Senial recibida", "signal", sig.String())
+
+	globals.MutexSolicitud.Lock()
+	if !globals.HaySolicitudActiva {
+		globals.MutexSolicitud.Unlock()
+		Logger.Debug("No hay solicitud activa, finalizando sin notificar al Kernel")
+		cancel()
+		return
+	}
+	globals.MutexSolicitud.Unlock()
+
+	if err := NotificarFinIO(false); err != nil {
+		Logger.Error("Error notificando fin de IO", "error", err)
+	}
+	Logger.Debug("Finalizando IO de forma controlada")
+
+	cancel()
 }
 
 func NotificarFinIO(finalizo bool) error {
@@ -162,6 +167,7 @@ func NotificarFinIO(finalizo bool) error {
 	return nil
 }
 
+// CONFIGURACION DE LOGS - INICIALIZACION DE MODULO
 //LOGS
 
 // Logger global
@@ -208,7 +214,6 @@ func ConfigurarLogger(nombreModulo string, identificador string, nivel string) {
 	Logger.Debug("Logger iniciado correctamente", "modulo", nombreModulo, "id", identificador)
 }
 
-
 // Mapeo de string a slog.Level
 func parsearNivel(n string) slog.Level {
 	switch strings.ToUpper(n) {
@@ -230,6 +235,8 @@ func parsearNivel(n string) slog.Level {
 func IniciarServidor() {
 	// Crear contexto cancelable
 	ctx, cancel := context.WithCancel(context.Background())
+	globals.CtxGlobal = ctx
+
 	defer cancel()
 
 	// Manejo de señales
@@ -250,7 +257,7 @@ func IniciarServidor() {
 		}
 	}()
 
-	// Esperar cancelación (por señal)
+	// Esperar cancelacion (por señal)
 	<-ctx.Done()
 
 	ctxTimeout, cancelTimeout := context.WithTimeout(context.Background(), 5*time.Second)
@@ -276,4 +283,3 @@ func IniciarConfiguracion() error {
 	}
 	return nil
 }
-

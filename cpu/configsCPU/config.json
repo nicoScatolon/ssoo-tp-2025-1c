@@ -1,5 +1,5 @@
 {
-    "puerto_cpu": 8004,
+    "puerto_cpu": 8011,
     "ip_cpu": "127.0.0.1",
     "ip_memoria": "127.0.0.1",
     "puerto_memoria": 8002,
@@ -7,9 +7,9 @@
     "puerto_kernel": 8001,
     "tlb_entries": 4,
     "tlb_replacement": "FIFO",
-    "cache_entries": 0,
+    "cache_entries": 2,
     "cache_replacement": "CLOCK",
-    "cache_delay": 250,
+    "cache_delay": 500,
     "log_level":"DEBUG",
     "page_size": 32,
     "entries_per_page": 4,
