@@ -1,28 +1,25 @@
 package colorLogs
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
 	"os"
 	"strings"
-	"bytes"
 )
 
 const (
-	Reset       = "\033[0m"
-	Grey        = "\033[90m"
-	Cyan        = "\033[36m"
-	Red         = "\033[31m"
-	Green       = "\033[32m"
-	Yellow      = "\033[33m"
-	Blue        = "\033[34m"
-	Magenta     = "\033[35m"
-	White       = "\033[97m"
+	Reset  = "\033[0m"
+	White  = "\033[97m"
+	Cyan   = "\033[36m"
+	Red    = "\033[31m"
+	Green  = "\033[32m"
+	Yellow = "\033[33m"
+	Blue   = "\033[34m"
+	Violet = "\033[38;5;141m"
 )
 
-
-// Mapea nivel a color
 func nivelColor(level slog.Level) string {
 	switch level {
 	case slog.LevelDebug:
@@ -38,14 +35,6 @@ func nivelColor(level slog.Level) string {
 	}
 }
 
-var levelColors = map[slog.Level]string{
-	slog.LevelDebug: "\033[36m", // Cyan
-	slog.LevelInfo:  "\033[32m", // Green
-	slog.LevelWarn:  "\033[33m", // Yellow
-	slog.LevelError: "\033[31m", // Red
-}
-
-// ColorHandler: handler que aplica colores a los logs para consola
 type ColorHandler struct {
 	Handler slog.Handler
 }
@@ -57,31 +46,40 @@ func (h *ColorHandler) Enabled(_ context.Context, level slog.Level) bool {
 func (h *ColorHandler) Handle(_ context.Context, r slog.Record) error {
 	var b bytes.Buffer
 
-	// Timestamp en gris claro
 	timestamp := r.Time.Format("15:04:05")
 	b.WriteString(fmt.Sprintf("%s[%s]%s ", White, timestamp, Reset))
 
-	// Nivel y mensaje en color según nivel
-	color := nivelColor(r.Level)
-	b.WriteString(fmt.Sprintf("%s%-5s %s%s", color, strings.ToUpper(r.Level.String()), r.Message, Reset))
+	levelColor := nivelColor(r.Level)
+	b.WriteString(fmt.Sprintf("%s%-5s %s%s", levelColor, strings.ToUpper(r.Level.String()), r.Message, Reset))
 
-	attrColor := Cyan
-	if r.Level == slog.LevelError {
-		attrColor = Red
-	}
-
-	// Atributos todos en cian (clave=valor)
 	if r.NumAttrs() > 0 {
 		b.WriteString(" ")
-		r.Attrs(func(a slog.Attr) bool {
-			b.WriteString(fmt.Sprintf("%s%s=%v%s ", attrColor, a.Key, a.Value, Reset))
-			return true
-		})
+		switch r.Level {
+		case slog.LevelError:
+			r.Attrs(func(a slog.Attr) bool {
+				b.WriteString(fmt.Sprintf("%s%s=%v%s ", Red, a.Key, a.Value, Reset))
+				return true
+			})
+		case slog.LevelWarn:
+			r.Attrs(func(a slog.Attr) bool {
+				b.WriteString(fmt.Sprintf("%s%s=%v%s ", Yellow, a.Key, a.Value, Reset))
+				return true
+			})
+		default:
+			i := 0
+			r.Attrs(func(a slog.Attr) bool {
+				color := Cyan
+				if i%2 == 1 {
+					color = Violet
+				}
+				b.WriteString(fmt.Sprintf("%s%s=%v%s ", color, a.Key, a.Value, Reset))
+				i++
+				return true
+			})
+		}
 	}
 
-	// Imprimir en consola
 	fmt.Fprintln(os.Stdout, b.String())
-
 	return nil
 }
 

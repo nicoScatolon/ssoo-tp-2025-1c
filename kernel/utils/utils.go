@@ -537,25 +537,22 @@ func PlanificarCPConFIFO() {
 
 						proceso := ColasEstados[ESTADO_READY].Desencolar()
 
-						Logger.Debug(fmt.Sprintf("Creando canal para el proceso <PID:%d>", proceso.Pcb.Pid))
-
 						canal := gestorRespuestas.Registrar(proceso.Pcb.Pid)
-						Logger.Debug(fmt.Sprintf("Dirección del canal creado: %p", canal))
 
-						Logger.Debug(fmt.Sprintf("Enviando a cpu <ID%s> proceso <PID%d>", cpu.ID, proceso.Pcb.Pid))
+						Logger.Debug(fmt.Sprintf("Enviando a cpu ID <%s> proceso PID <%d>", cpu.ID, proceso.Pcb.Pid))
 						EnviarADispatch(cpu, proceso.Pcb.Pid, proceso.Pcb.Pc)
 
 						ColasEstados[ESTADO_EXECUTE].Encolar(proceso)
-						Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado READY al estado EXECUTE", proceso.Pcb.Pid))
+						Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado <READY>al estado <EXECUTE>", proceso.Pcb.Pid))
 						Logger.Debug("Esperando confirmacion de CPU")
 
 						go func(proceso *Proceso, cpu *CPU, canal chan ResultadoCPU) {
 							resultado := <-canal
 
 							// Logger.Debug(fmt.Sprintf("Eliminando canal asociado a <PID%d>", proceso.Pcb.Pid))
-							// gestorRespuestas.Eliminar(proceso.Pcb.Pid)
+							gestorRespuestas.Eliminar(proceso.Pcb.Pid)
 
-							Logger.Debug(fmt.Sprintf("Actualizando PCB asociado a <PID:%d>", proceso.Pcb.Pid))
+							Logger.Debug(fmt.Sprintf("PID<%d>------PC<%d>", resultado.Pid, resultado.Pc))
 							proceso.Pcb.Pc = resultado.Pc
 							proceso.Pcb.Motivo = resultado.Motivo
 							ProcesarResultadoCPU(resultado)
@@ -738,18 +735,20 @@ func ProcesarResultadoCPU(resultado ResultadoCPU) {
 		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <EXIT>", resultado.Pid))
 		ColaExit.mutexColaPID.Lock()
 		ColaExit.EncolarPID(resultado.Pid)
+		ColaExit.mutexColaPID.Unlock()
 		EXIT()
-		EnviarAContinuarCPU(Cpu, resultado.Pid, true)
 	case "Interrupcion":
 		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <IO>", resultado.Pid))
 		ColaIO.mutexColaPID.Lock()
 		ColaIO.EncolarPID(resultado.Pid)
+		ColaIO.mutexColaPID.Unlock()
 		IO(resultado.Argumento1, resultado.Argumento2)
 		EnviarAContinuarCPU(Cpu, resultado.Pid, false)
 	case "Dump memory":
 		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <DUMP_MEMORY>", resultado.Pid))
 		ColaDumpMemory.mutexColaPID.Lock()
 		ColaDumpMemory.EncolarPID(resultado.Pid)
+		ColaDumpMemory.mutexColaPID.Unlock()
 		DUMP_MEMORY()
 		//EnviarAContinuarCPU(Cpu, resultado.Pid, "")
 	case "Iniciar proceso":
@@ -1353,12 +1352,8 @@ func HandlerDeRespuestaCPU(w http.ResponseWriter, r *http.Request) {
 
 	// Buscar el canal correspondiente al PID
 	if canal, ok := gestorRespuestas.Obtener(resultado.Pid); ok {
-		Logger.Debug(fmt.Sprintf("pid%d \n pc%d", resultado.Pid, resultado.Pc))
 		// Enviar el PCB al canal para desbloquear al planificador
-		Logger.Debug(fmt.Sprintf("Dirección del canal creado: %p", canal))
-
 		canal <- resultado
-
 	} else {
 		Logger.Error(fmt.Sprintf("No se encontro un canal registrado para el PID %d", resultado.Pid))
 		http.Error(w, "PID no encontrado", http.StatusNotFound)
@@ -1395,6 +1390,7 @@ func CheckInterrut(cpu *CPU, pid int) {
 	defer resp.Body.Close()
 	Logger.Debug(fmt.Sprintf("Interrumpicion del proceso %d enviado a CPU %s\n", pid, cpu.ID))
 }
+
 func EnviarAContinuarCPU(cpu *CPU, pid int, findeproceso bool) {
 	var data struct {
 		PID          int  `json:"pid"`
@@ -1420,7 +1416,7 @@ func EnviarAContinuarCPU(cpu *CPU, pid int, findeproceso bool) {
 	}
 	defer resp.Body.Close()
 
-	Logger.Debug(fmt.Sprintf("Enviando confirmacion exitosa de syscall ejecutada por PID%d a CPU %s\n", pid, cpu.ID))
+	Logger.Debug(fmt.Sprintf("Enviando confirmacion exitosa de finalizacion de proceso  por PID%d a CPU %s\n", pid, cpu.ID))
 }
 
 // ---------------CPU---------------
@@ -1513,6 +1509,7 @@ func INIT_PROC(archivo_pseudocodigo string, tamanio int) {
 	}
 }
 func EXIT() {
+	ColaExit.mutexColaPID.Lock()
 	pid := ColaExit.DesencolarPID()
 	ColaExit.mutexColaPID.Unlock()
 
@@ -1553,6 +1550,7 @@ func EXIT() {
 	if cpuProceso.Ocupada {
 		Logger.Debug(fmt.Sprintf("Liberando CPU asociada al proceso (<PID:%d>)", pid))
 		LiberarCPUConPID(pid)
+		EnviarAContinuarCPU(cpuProceso, pid, true)
 	}
 
 	select {
@@ -1563,6 +1561,7 @@ func EXIT() {
 	}
 }
 func DUMP_MEMORY() {
+	ColaDumpMemory.mutexColaPID.Lock()
 	pid := ColaDumpMemory.DesencolarPID()
 	ColaDumpMemory.mutexColaPID.Unlock()
 	cpu := ObtenerCpuConPID(pid)
@@ -1579,7 +1578,7 @@ func DUMP_MEMORY() {
 	ActualizarMetricas(&proceso.Pcb, ESTADO_EXECUTE, int(duracion.Milliseconds()))
 
 	ColasEstados[ESTADO_BLOCKED].Encolar(proceso)
-	Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado EXEC al estado BLOCKED", proceso.Pcb.Pid))
+	Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado <EXECUTE> al estado <BLOCKED>", proceso.Pcb.Pid))
 	select {
 	case ProcesoABlocked <- proceso.Pcb.Pid:
 		Logger.Debug("Se informo que hay un nuevo proceso bloqueado")
@@ -1593,20 +1592,23 @@ func DUMP_MEMORY() {
 	} else {
 		ColaExit.mutexColaPID.Lock()
 		ColaExit.EncolarPID(pid)
+		ColaExit.mutexColaPID.Unlock()
 		EXIT()
 	}
 }
 
 func IO(nombreIO string, duracionMs int) {
-
+	ColaIO.mutexColaPID.Lock()
 	pid := ColaIO.DesencolarPID()
 	ColaIO.mutexColaPID.Unlock()
+
 	Logger.Debug(fmt.Sprintf("Entrando a IO con nombre: %s y duración: %d", nombreIO, duracionMs))
 
 	if !Existe(nombreIO) {
 		Logger.Error(fmt.Sprintf("IO %s no existe. Enviando proceso a EXIT.\n", nombreIO))
 		ColaExit.mutexColaPID.Lock()
 		ColaExit.EncolarPID(pid)
+		ColaExit.mutexColaPID.Unlock()
 		EXIT()
 		return
 	}
@@ -1621,7 +1623,9 @@ func IO(nombreIO string, duracionMs int) {
 	duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
 	ActualizarMetricas(&proceso.Pcb, ESTADO_EXECUTE, int(duracion.Milliseconds()))
 
+	ColaIO.mutexColaPID.Lock()
 	ColasEstados[ESTADO_BLOCKED].Encolar(proceso)
+	ColaIO.mutexColaPID.Unlock()
 	Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado EXEC al estado BLOCKED", proceso.Pcb.Pid))
 
 	Logger.Debug(fmt.Sprintf("Liberando CPU asociada al proceso (<PID:%d>)", pid))
@@ -1652,6 +1656,7 @@ func IO(nombreIO string, duracionMs int) {
 			if mensaje.FinIo {
 				Logger.Debug("Fin.Io fue true")
 				if mensaje.Pid != -1 {
+
 					Liberar(mensaje.Pid)
 				}
 				siguienteProceso := ObtenerSiguienteBloqueado(mensaje.Dispositivo)
@@ -1669,8 +1674,9 @@ func IO(nombreIO string, duracionMs int) {
 				dispositivo := ObtenerIOPorPID(mensaje.Pid)
 				EliminarIOPorPID(dispositivo.PIDActual)
 				if ExisteDispositivo(dispositivo.Nombre) {
-					ColaIO.mutexColaPID.Lock()
-					ColaIO.EncolarPID(dispositivo.PIDActual)
+					ColaExit.mutexColaPID.Lock()
+					ColaExit.EncolarPID(dispositivo.PIDActual)
+					ColaExit.mutexColaPID.Unlock()
 					EXIT()
 					break
 
@@ -1683,6 +1689,7 @@ func IO(nombreIO string, duracionMs int) {
 						Logger.Debug(fmt.Sprintf("(PID: %d) Pasa de BLOCKED a EXIT por desconexion de %s", proceso.Pid, dispositivo.Nombre))
 						ColaExit.mutexColaPID.Lock()
 						ColaExit.EncolarPID(proceso.Pid)
+						ColaExit.mutexColaPID.Unlock()
 						EXIT()
 					}
 				}

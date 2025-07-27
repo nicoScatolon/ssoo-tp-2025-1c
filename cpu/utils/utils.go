@@ -153,8 +153,6 @@ func HandleDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Guardar nuevo puntero
-
 	Logger.Debug("Recibido proceso", "pid", ctx.PID, "pc", ctx.PC)
 
 	go EjecutarProceso(&ctx)
@@ -221,6 +219,7 @@ func HandleContinuar(w http.ResponseWriter, r *http.Request) {
 // Ciclo de Instruccion
 func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 	globals.TERMINADO = false
+	// <-EjecutarInstrucion (?
 	for {
 		if !globals.TERMINADO {
 			instr, err := ObtenerInstruccion(*ctx)
@@ -228,9 +227,12 @@ func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 				Logger.Error("Error al obtener instruccion", "error", err)
 				panic(err)
 			}
+
 			EjecutarInstruccion(instr, ctx)
 
 			if VerificarInterrupcion(ctx.PID) {
+				LimpiarTLB()
+				LimpiarCache()
 				Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
 				NotificarInterruptAlKernel(*ctx, instr, "Replanificacion")
 				return
@@ -324,19 +326,32 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 			return
 		}
 
-	case "syscall":
-		// LimpiarTLB()
-		// LimpiarCache()
+	case "syscalls":
 		ctx.PC++
-		EnviarSyscallAlKernelYEsperar(ctx, instr) //revisar, deberian manejar errores las 3 func
-		Logger.Debug("Syscall ejecutada, proceso detenido", "pid", ctx.PID, "pc", ctx.PC)
+		if err := EnviarSyscallAlKernelYEsperar(ctx, instr); err != nil {
+			Logger.Error("Error al enviar syscall al Kernel", "error", err)
+			return
+		}
+
+		Logger.Debug("Syscall ejecutada", "syscall", instr[0], "pid", ctx.PID, "pc", ctx.PC)
+
+	case "syscall-io":
+		ctx.PC++
+		if err := EnviarSyscallAlKernelYEsperar(ctx, instr); err != nil {
+			Logger.Error("Error al enviar syscall-io al Kernel", "error", err)
+			return
+		}
+
+		Logger.Debug("Syscall IO ejecutada", "pid", ctx.PID, "pc", ctx.PC)
 
 	case "syscall-exit":
-		LimpiarTLB()
-		LimpiarCache()
 		// <- FinProceso
-		// ctx.PC++
-		EnviarSyscallAlKernelYEsperar(ctx, instr) //revisar, deberian devolver error las 3 func
+
+		if err := EnviarSyscallAlKernelYEsperar(ctx, instr); err != nil {
+			Logger.Error("Error al enviar syscall-exit al Kernel", "error", err)
+			return
+		}
+
 		Logger.Debug("Syscall ejecutada, proceso detenido", "pid", ctx.PID, "pc", ctx.PC)
 
 	case "invalida":
@@ -440,8 +455,10 @@ func DecodificarInstruccion(instr string) string {
 		return "write"
 	case "GOTO":
 		return "goto"
-	case "IO", "INIT_PROC", "DUMP_MEMORY":
-		return "syscall"
+	case "INIT_PROC", "DUMP_MEMORY":
+		return "syscalls"
+	case "IO":
+		return "syscall-io"
 	case "EXIT":
 		return "syscall-exit"
 	default:
@@ -469,14 +486,8 @@ func VerificarInterrupcion(pid int) bool {
 }
 
 // Syscalls al Kernel
-func EnviarSyscallAlKernelYEsperar(ctx *globals.ContextoEjecucion, instr []string) {
+func EnviarSyscallAlKernelYEsperar(ctx *globals.ContextoEjecucion, instr []string) error {
 	motivoFinal := TraducirMotivoSyscall(instr[0])
-
-	// Registrar canal de espera por PID
-	globals.CanalesMutex.Lock()
-	canal := make(chan globals.Continuar)
-	globals.CanalesContinuar[ctx.PID] = canal
-	globals.CanalesMutex.Unlock()
 
 	var args1 string
 	var args2 int
@@ -484,34 +495,35 @@ func EnviarSyscallAlKernelYEsperar(ctx *globals.ContextoEjecucion, instr []strin
 	switch instr[0] {
 	case "INIT_PROC", "IO":
 		if len(instr) < 3 {
-			Logger.Error("Syscall con argumentos insuficientes", "instr", instr)
-			return
+			err := fmt.Errorf("syscall %s requiere 2 argumentos, recibido %d", instr[0], len(instr)-1)
+			Logger.Error("Syscall con argumentos insuficientes", "instr", instr, "error", err)
+			return err
 		}
 		args1 = instr[1]
 		var err error
 		args2, err = strconv.Atoi(instr[2])
 		if err != nil {
 			Logger.Error("Error al convertir argumento a entero", "instr", instr, "error", err)
-			return
+			return fmt.Errorf("argumento %s no es un entero válido: %w", instr[2], err)
 		}
 
-	case "DUMP_MEMORY":
+	case "DUMP_MEMORY", "EXIT":
 		// No necesita argumentos extra
-		args1 = ""
-		args2 = 0
-
-	case "EXIT":
-		// No tiene argumentos
 		args1 = ""
 		args2 = 0
 
 	default:
 		Logger.Warn("Syscall desconocida", "tipo", instr[0])
-		args1 = ""
-		args2 = 0
+		return fmt.Errorf("syscall desconocida: %s", instr[0])
 	}
 
 	Logger.Debug(fmt.Sprintf("Argumento 1: %s, Argumento 2: %d", args1, args2))
+
+	// Registrar canal de espera por PID
+	globals.CanalesMutex.Lock()
+	canal := make(chan globals.Continuar)
+	globals.CanalesContinuar[ctx.PID] = canal
+	globals.CanalesMutex.Unlock()
 
 	body := map[string]interface{}{
 		"pid":    ctx.PID,
@@ -522,13 +534,22 @@ func EnviarSyscallAlKernelYEsperar(ctx *globals.ContextoEjecucion, instr []strin
 	}
 
 	Logger.Debug(fmt.Sprintf("Enviando Syscall a Kernel. Syscall: %s", instr[0]))
-	jsonBody, _ := json.Marshal(body)
-	resp, err := http.Post(fmt.Sprintf("http://%s:%d/resultado-cpu", globals.ConfigCPU.IPKernel, globals.ConfigCPU.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
+	jsonBody, err := json.Marshal(body)
+	if err != nil {
+		Logger.Error("Error al serializar JSON para syscall", "error", err)
+		return fmt.Errorf("error al serializar JSON de syscall: %w", err)
+	}
+
+	resp, err := http.Post(
+		fmt.Sprintf("http://%s:%d/resultado-cpu", globals.ConfigCPU.IPKernel, globals.ConfigCPU.PuertoKernel),
+		"application/json",
+		bytes.NewBuffer(jsonBody),
+	)
 	if err != nil {
 		Logger.Error("Error enviando syscall al Kernel", "error", err)
-		return
+		return fmt.Errorf("error al enviar syscall al kernel: %w", err)
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
 
 	Logger.Debug("Esperando confirmacion de Kernel para continuar", "pid", ctx.PID)
 
@@ -538,6 +559,8 @@ func EnviarSyscallAlKernelYEsperar(ctx *globals.ContextoEjecucion, instr []strin
 	if resultado.FinDeProceso {
 		globals.TERMINADO = true
 		Logger.Debug(fmt.Sprintf("Valor terminado%v: ", globals.TERMINADO))
+		LimpiarTLB()
+		LimpiarCache()
 	}
 
 	Logger.Debug("Syscall finalizada", "pid", ctx.PID, "pc", ctx.PC)
@@ -546,6 +569,8 @@ func EnviarSyscallAlKernelYEsperar(ctx *globals.ContextoEjecucion, instr []strin
 	globals.CanalesMutex.Lock()
 	delete(globals.CanalesContinuar, ctx.PID)
 	globals.CanalesMutex.Unlock()
+
+	return nil
 }
 
 func TraducirMotivoSyscall(tipo string) string {

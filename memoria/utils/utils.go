@@ -188,8 +188,9 @@ func LiberarMarcos(marcos []int) error {
 			return fmt.Errorf("marco fuera de rango: %d", m)
 		}
 		if !globals.BitmapMarcos[m] {
-			return fmt.Errorf("el marco %d ya estaba libre", m)
+			Logger.Warn(fmt.Sprintf("el marco %d ya estaba libre", m))
 		}
+		Logger.Debug(fmt.Sprintf("Liberando marco %d", m))
 		globals.BitmapMarcos[m] = false
 	}
 	return nil
@@ -213,7 +214,6 @@ func DevolverMarcoPorIndice(w http.ResponseWriter, r *http.Request) {
 		Pid     int   `json:"pid"`
 		Indices []int `json:"indices"`
 	}
-
 	if err := json.NewDecoder(r.Body).Decode(&peticion); err != nil {
 		http.Error(w, "error de formato", http.StatusBadRequest)
 		return
@@ -226,6 +226,7 @@ func DevolverMarcoPorIndice(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, fmt.Sprintf("error al obtener marco libre: %s", err), http.StatusInternalServerError)
 			return
 		}
+
 		err = AsignarPagina(globals.TablasDeMemoria[peticion.Pid].TablaRaiz, peticion.Indices, marcoLibre)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("error al asignar pagina: %s", err), http.StatusInternalServerError)
@@ -346,14 +347,16 @@ func ObtenerMarcoDesdeIndices(pid int, indices []int) (int, error) {
 
 func ObtenerMarcosDeProceso(pid int) ([]int, error) {
 	globals.MutexTablasDeMemoria.Lock()
+	defer globals.MutexTablasDeMemoria.Unlock()
+
 	proceso, ok := globals.TablasDeMemoria[pid]
-	globals.MutexTablasDeMemoria.Unlock()
 
 	if !ok {
 		return nil, fmt.Errorf("proceso con PID %d no encontrado", pid)
 	}
 
 	marcos := RecorrerTablaParaObtenerMarcos(proceso.TablaRaiz)
+	Logger.Debug(fmt.Sprintf("## PID: %d - Marquitos encontrados: %v", pid, marcos))
 
 	if len(marcos) == 0 {
 		Logger.Warn(fmt.Sprintf("no se encontraron marcos para el proceso con PID %d", pid))
@@ -368,15 +371,17 @@ func RecorrerTablaParaObtenerMarcos(tabla globals.TablaNivel) []int {
 	marcos := []int{}
 
 	for _, entrada := range tabla {
-		if entrada.Presente {
-			marcos = append(marcos, entrada.Marco)
+		if entrada == nil {
+			continue
 		}
 		if entrada.Subtabla != nil {
 			pagina := RecorrerTablaParaObtenerMarcos(*entrada.Subtabla)
 			marcos = append(marcos, pagina...)
+		} else if entrada.Presente {
+			Logger.Debug(fmt.Sprintf("valor%d", entrada.Marco))
+			marcos = append(marcos, entrada.Marco)
 		}
 	}
-
 	return marcos
 }
 
@@ -729,13 +734,14 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 
 	// Liberar la memoria del proceso
 	marcos, err := LiberarMemoriaFisica(aviso.Pid)
+	Logger.Debug(fmt.Sprintf("## cta marcos a liberar %d", marcos))
 	if err != nil {
 		Logger.Error(fmt.Sprintf("error al liberar memoria del proceso PID %d: %s", aviso.Pid, err))
 		http.Error(w, "error al liberar memoria", http.StatusInternalServerError)
 		return
 	}
 
-	if marcos >= 1 {
+	if globals.MetricasPorProceso[aviso.Pid].BajadasSwap > 0 {
 		if err := EliminarProcesoDeSwap(aviso.Pid); err != nil {
 			Logger.Error(fmt.Sprintf("error al liberar memoria en SWAP del proceso PID %d: %s", aviso.Pid, err))
 			http.Error(w, "error al liberar memoria en SWAP", http.StatusInternalServerError)
@@ -748,9 +754,12 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 	delete(globals.TablasDeMemoria, aviso.Pid)
 	globals.MutexTablasDeMemoria.Unlock()
 
+	Logger.Debug(fmt.Sprintf("Proceso PID %d finalizado correctamente", aviso.Pid))
+
 	metricas := globals.MetricasPorProceso[aviso.Pid]
 	MostrarMetricasComoTabla(aviso.Pid, *metricas)
 
+	Logger.Debug(fmt.Sprintf("## Mensaje antes de enviar OK - PID: %d - Proceso Finalizado - Tamanio: %d", aviso.Pid, marcos*globals.ClientConfig.PageSize))
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -786,6 +795,7 @@ func EliminarProcesoDeSwap(pid int) error {
 		return fmt.Errorf("error al abrir archivo SWAP: %s", err)
 	}
 	defer file.Close()
+	Logger.Debug("Se abrio el archivo")
 
 	mapaSwap, err := CargarMapaDeSwap(pid)
 	if err != nil {
@@ -1103,8 +1113,6 @@ func MemoryDump(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	globals.MutexMemoriaFisica.Lock()
-	defer globals.MutexMemoriaFisica.Unlock()
 	_, ok := globals.TablasDeMemoria[pid]
 	if !ok {
 		http.Error(w, fmt.Sprintf("no se encontro el proceso con PID %d", pid), http.StatusNotFound)
@@ -1112,8 +1120,12 @@ func MemoryDump(w http.ResponseWriter, r *http.Request) {
 	}
 	Logger.Info(fmt.Sprintf("## PID: %d - Memory Dump solicitado", pid))
 
-	GenerarArchivoMemoryDump(pid)
-
+	err := GenerarArchivoMemoryDump(pid)
+	if err != nil {
+		Logger.Error(fmt.Sprintf("error al generar memory dump para PID %d: %s", pid, err))
+		http.Error(w, fmt.Sprintf("error al generar memory dump: %s", err), http.StatusInternalServerError)
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -1144,10 +1156,18 @@ func GenerarArchivoMemoryDump(pid int) error {
 	for i, marco := range marcos {
 		contenido, err := ObtenerMarco(marco)
 		if err != nil {
+			Logger.Error("Fallo al obtener marco", "marco", marco, "indice", i, "error", err)
 			return fmt.Errorf("error al obtener marco %d (indice %d): %w", marco, i, err)
 		}
 
-		if _, err := file.Write(contenido); err != nil {
+		contVal := contenidoValido(contenido)
+		if len(contVal) == 0 {
+			Logger.Debug(fmt.Sprintf("Marco %d (indice %d) está vacío, se omite en dump", marco, i))
+			continue
+		}
+
+		if _, err := file.Write(contVal); err != nil {
+			Logger.Error("Fallo al escribir marco en dump", "marco", marco, "indice", i, "error", err)
 			return fmt.Errorf("error al escribir marco %d (indice %d) en dump: %w", marco, i, err)
 		}
 	}
@@ -1155,6 +1175,15 @@ func GenerarArchivoMemoryDump(pid int) error {
 
 	Logger.Debug(fmt.Sprintf("dump generado correctamente para el proceso PID %d", pid))
 	return nil
+}
+
+func contenidoValido(data []byte) []byte {
+	for i, b := range data {
+		if b == 0 {
+			return data[:i]
+		}
+	}
+	return data
 }
 
 // ========== Otros ===================================
