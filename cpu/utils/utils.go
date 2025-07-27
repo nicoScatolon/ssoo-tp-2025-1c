@@ -276,7 +276,8 @@ func ObtenerInstruccion(ctx globals.ContextoEjecucion) ([]string, error) {
 func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 
 	if len(instr) == 0 {
-		Logger.Error("Instruccion vacia recibida", "pid", ctx.PID, "pc", ctx.PC)
+		Logger.Warn("Instruccion vacia recibida", "pid", ctx.PID, "pc", ctx.PC)
+		ctx.PC++
 		return
 	}
 
@@ -355,7 +356,9 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 		Logger.Debug("Syscall ejecutada, proceso detenido", "pid", ctx.PID, "pc", ctx.PC)
 
 	case "invalida":
-		Logger.Warn("Instruccion desconocida", "tipo", instr[0])
+		Logger.Error("Instruccion desconocida", "tipo", instr[0])
+		ctx.PC++
+		return
 	}
 }
 
@@ -522,8 +525,8 @@ func EnviarSyscallAlKernelYEsperar(ctx *globals.ContextoEjecucion, instr []strin
 	// Registrar canal de espera por PID
 	globals.CanalesMutex.Lock()
 	canal := make(chan globals.Continuar)
-	globals.CanalesContinuar[ctx.PID] = canal
-	globals.CanalesMutex.Unlock()
+    	globals.CanalesContinuar[ctx.PID] = canal
+		globals.CanalesMutex.Unlock()
 
 	body := map[string]interface{}{
 		"pid":    ctx.PID,

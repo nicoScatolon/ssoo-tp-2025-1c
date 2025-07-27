@@ -1166,10 +1166,12 @@ func GenerarArchivoMemoryDump(pid int) error {
 			continue
 		}
 
+		file.WriteString(fmt.Sprintf("Marco %d (Indice %d):\n", marco, i))
 		if _, err := file.Write(contVal); err != nil {
 			Logger.Error("Fallo al escribir marco en dump", "marco", marco, "indice", i, "error", err)
 			return fmt.Errorf("error al escribir marco %d (indice %d) en dump: %w", marco, i, err)
 		}
+		file.WriteString("\n")
 	}
 	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
 
