@@ -1186,7 +1186,7 @@ func contenidoValido(data []byte) []byte {
 	return data
 }
 
-// ========== Otros ===================================
+// ========== INICIO DE ERRORES / CONFIGS / LOGS ===================================
 func IniciarServidor() {
 	globals.ClientConfig = &globals.Config{}
 	err := IniciarConfiguracion()
