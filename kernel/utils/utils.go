@@ -1255,9 +1255,8 @@ func EliminarIOPorPID(pid int) {
 				// Si no queda ningún dispositivo bajo este nombre, eliminar la clave del map
 				if len(modulosIO[nombre]) == 0 {
 					delete(modulosIO, nombre)
-
-					return
 				}
+				return
 			}
 		}
 		Logger.Error(fmt.Sprintf("No se encontro ningun dispositivo IO asociado al PID %d", pid))
@@ -1702,16 +1701,13 @@ func ManejarRespuestaIO() {
 		dispositivo := ObtenerIOPorPID(mensaje.Pid)
 		EliminarIOPorPID(dispositivo.PIDActual)
 
-		if ExisteDispositivo(dispositivo.Nombre) {
-			ColaExit.mutexColaPID.Lock()
-			ColaExit.EncolarPID(dispositivo.PIDActual)
-			ColaExit.mutexColaPID.Unlock()
-			EXIT()
-			//return
+		ColaExit.mutexColaPID.Lock()
+		ColaExit.EncolarPID(dispositivo.PIDActual)
+		ColaExit.mutexColaPID.Unlock()
+		EXIT()
 
-		} else {
+		if !ExisteDispositivo(dispositivo.Nombre) {
 			for {
-
 				proceso := ObtenerSiguienteBloqueado(dispositivo.Nombre)
 				if proceso == nil {
 					break
@@ -1723,8 +1719,6 @@ func ManejarRespuestaIO() {
 				ColaExit.mutexColaPID.Unlock()
 				EXIT()
 			}
-			//return
-
 		}
 	}
 }
