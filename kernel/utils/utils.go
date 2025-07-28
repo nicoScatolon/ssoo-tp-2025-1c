@@ -616,7 +616,8 @@ func PlanificarCPConSJF() {
 					proceso.Pcb.Motivo = resultado.Motivo
 					Logger.Debug(fmt.Sprintf("PCB <PID%d> actualizado PC%d", proceso.Pcb.Pid, proceso.Pcb.Pc))
 
-					if resultado.Motivo == "Interrupcion" {
+					switch resultado.Motivo {
+					case "Interrupcion":
 						// Calcular nueva estimación de ráfaga
 						R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
 						alpha := globals.ClientConfig.Alpha
@@ -625,7 +626,7 @@ func PlanificarCPConSJF() {
 						Logger.Debug(fmt.Sprintf("Estimacion anterior del proceso <PID> %d) -(<Estimacion Anterior> %f)", proceso.Pcb.Pid, estAnterior))
 						Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso (<PID> %d) -(<Estimacion> %f) ", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
 
-					} else if resultado.Motivo == "Dump Memory" {
+					case "Dump Memory":
 						R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
 						alpha := globals.ClientConfig.Alpha
 						estAnterior := proceso.Pcb.Estimacion
@@ -675,7 +676,8 @@ func EsperarResultadoCPU(proceso *Proceso, canal chan ResultadoCPU) {
 	proceso.Pcb.Pc = resultado.Pc
 	proceso.Pcb.Motivo = resultado.Motivo
 
-	if resultado.Motivo == "Interrupcion" {
+	switch resultado.Motivo {
+	case "Interrupcion":
 		R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
 		alpha := globals.ClientConfig.Alpha
 		estAnterior := proceso.Pcb.Estimacion
@@ -683,14 +685,14 @@ func EsperarResultadoCPU(proceso *Proceso, canal chan ResultadoCPU) {
 		Logger.Debug(fmt.Sprintf("Estimacion anterior del proceso <PID> %d) -(<Estimacion Anterior> %f)", proceso.Pcb.Pid, estAnterior))
 		Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso (<PID> %d) -(<Estimacion> %f) ", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
 
-	} else if resultado.Motivo == "Dump Memory" {
+	case "Dump Memory":
 		R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
 		alpha := globals.ClientConfig.Alpha
 		estAnterior := proceso.Pcb.Estimacion
 		proceso.Pcb.Estimacion = float64(R)*alpha + (1-alpha)*estAnterior
 		Logger.Debug(fmt.Sprintf("Estimacion anterior del proceso <PID> %d) -(<Estimacion Anterior> %f)", proceso.Pcb.Pid, estAnterior))
 		Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso (<PID> %d) -(<Estimacion> %f) ", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
-	} else if resultado.Motivo == "Desalojo" {
+	case "Desalojo":
 		R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
 		proceso.Pcb.Estimacion -= float64(R)
 	}
@@ -1208,7 +1210,7 @@ func Liberar(pid int) {
 				io.Ocupado = false
 				io.PIDActual = -1
 				Logger.Debug(fmt.Sprintf("Liberado IO %s (%s:%d) del PID %d", io.Nombre, io.IP, io.Puerto, pid))
-
+				return
 			}
 		}
 	}
