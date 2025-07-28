@@ -673,14 +673,14 @@ func LiberarMemoriaFisica(pid int) (int, error) {
 
 // --- Des-Suspension del Proceso ---
 func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
-	var pid int
+	var req globals.PIDRequest
 
-	if err := json.NewDecoder(r.Body).Decode(&pid); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		Logger.Error(fmt.Sprintf("error al decodificar JSON de des-suspension: %s", err))
 		http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
 		return
 	}
-
+	pid := req.PID
 	// Verificar si el proceso ya esta en memoria
 	globals.MutexTablasDeMemoria.RLock()
 	_, ok := globals.TablasDeMemoria[pid]

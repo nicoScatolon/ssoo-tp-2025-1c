@@ -48,7 +48,9 @@ type PCB struct {
 	Motivo              string
 	Estimacion          float64
 }
-
+type PIDRequest struct {
+	PID int `json:"pid"`
+}
 type EntradaTabla struct {
 	Presente bool
 	Marco    int         // Si esta presente, a que marco apunta
