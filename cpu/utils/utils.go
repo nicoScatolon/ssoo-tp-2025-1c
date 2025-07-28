@@ -163,8 +163,8 @@ func HandleDispatch(w http.ResponseWriter, r *http.Request) {
 
 	if procesoActual == -1 || ctx.PID != procesoActual {
 		// GuardarPaginasDeCacheEnMemoria(ctx.PID)
-		LimpiarTLB()
-		LimpiarCache()
+		// LimpiarTLB()
+		// LimpiarCache()
 		go EjecutarProceso(&ctx)
 		Logger.Debug(fmt.Sprintf("Entrando con pid <%d>", ctx.PID))
 	} else {
@@ -358,18 +358,7 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 
 		Logger.Debug("Syscall ejecutada", "syscall", instr[0], "pid", ctx.PID, "pc", ctx.PC)
 
-	case "syscall-io":
-		ctx.PC++
-		if err := EnviarSyscallAlKernelYEsperar(ctx, instr); err != nil {
-			Logger.Error("Error al enviar syscall-io al Kernel", "error", err)
-			return
-		}
-
-		Logger.Debug("Syscall IO ejecutada", "pid", ctx.PID, "pc", ctx.PC)
-
 	case "syscall-exit":
-		// <- FinProceso
-
 		if err := EnviarSyscallAlKernelYEsperar(ctx, instr); err != nil {
 			Logger.Error("Error al enviar syscall-exit al Kernel", "error", err)
 			return
@@ -480,10 +469,8 @@ func DecodificarInstruccion(instr string) string {
 		return "write"
 	case "GOTO":
 		return "goto"
-	case "INIT_PROC", "DUMP_MEMORY":
+	case "INIT_PROC", "DUMP_MEMORY", "IO":
 		return "syscalls"
-	case "IO":
-		return "syscall-io"
 	case "EXIT":
 		return "syscall-exit"
 	default:
@@ -777,6 +764,8 @@ func AgregarATLB(pid int, pagina int, marco int) {
 			if tiempoMin.IsZero() || entrada.Timestamp.Before(tiempoMin) {
 				tiempoMin = entrada.Timestamp
 				paginaAReemplazar = pag
+				Logger.Debug(fmt.Sprintf("Reemplazando pagina %d por pagina %d", paginaAReemplazar, pagina))
+
 			}
 		}
 	case "FIFO":
@@ -785,6 +774,7 @@ func AgregarATLB(pid int, pagina int, marco int) {
 			if tiempoCargaMin.IsZero() || entrada.TiempoDeCarga.Before(tiempoCargaMin) {
 				tiempoCargaMin = entrada.TiempoDeCarga
 				paginaAReemplazar = pag
+				Logger.Debug(fmt.Sprintf("Reemplazando pagina %d por pagina %d", paginaAReemplazar, pagina))
 			}
 		}
 	default:
@@ -792,9 +782,15 @@ func AgregarATLB(pid int, pagina int, marco int) {
 	}
 
 	globals.TLB[pagina] = nuevaEntrada
-
 	delete(globals.TLB, paginaAReemplazar)
 
+	MostrarTLB()
+
+}
+func MostrarTLB() {
+	for pag, entrada := range globals.TLB {
+		Logger.Debug(fmt.Sprintf("Pagina: %d - Marco: %d ", pag, entrada.Marco))
+	}
 }
 
 func LimpiarTLB() {

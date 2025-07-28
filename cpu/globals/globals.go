@@ -45,6 +45,9 @@ var TERMINADO = false // Indica si el CPU ha terminado su ejecución
 var ContextoActualPID int = -1
 var ContextoActualPIDMutex sync.RWMutex
 
+var HabilitadoParaEjecutar bool = false
+var HabilitadoMutex sync.Mutex
+
 type Instruccion struct {
 	Tipo        string `json:"tipo"`                     //Tipo de instrucción: NOOP, READ, WRITE, GOTO, IO, INIT_PROC, DUMP_MEMORY, EXIT
 	NombreArch  string `json:"nombre_archivo,omitempty"` //Nombre del archivo De instrucciones

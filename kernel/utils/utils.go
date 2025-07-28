@@ -377,8 +377,9 @@ func PlanificarLPConFIFO() {
 				if !ColasEstados[ESTADO_SUSP_READY].EstaVacia() {
 					Logger.Debug("Se encontro proceso en SUSP. READY")
 					proceso := ColasEstados[ESTADO_SUSP_READY].PrimeroCola()
-
+					Logger.Debug("Log fuera del for")
 					for {
+						Logger.Debug("Entro al for")
 						if NotificarMemoriaDesSuspender(proceso.Pcb.Pid) {
 							Logger.Debug("Proceso des-suspendido, se procede a encolar en READY")
 
@@ -851,7 +852,6 @@ func IniciarTimerSuspension(pid int) {
 
 		// Avisamos a memoria que lo mande a swap
 		NotificarMemoriaSuspender(proceso.Pcb.Pid)
-
 		// Hay memoria disponible ahora
 		select {
 		case NotificarLargoPlazo <- struct{}{}:
@@ -1103,7 +1103,7 @@ func NotificarMemoriaSuspender(pid int) {
 func NotificarMemoriaDesSuspender(pid int) bool {
 	url := fmt.Sprintf("http://%s:%d/des-suspender-proceso", globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory)
 	body := fmt.Sprintf(`{"pid": %d}`, pid)
-
+	Logger.Debug("Notifica a memoria???????")
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer([]byte(body)))
 	if err != nil {
 		Logger.Error(fmt.Sprintf("Error notificando a memoria des-suspender PID %d: %v", pid, err))
@@ -1117,7 +1117,7 @@ func NotificarMemoriaDesSuspender(pid int) bool {
 		Logger.Error(fmt.Sprintf("Error leyendo respuesta de memoria al des-suspender PID %d: %v", pid, err))
 		return false
 	}
-
+	Logger.Debug("Llega aca la confirmacion de memoria???????")
 	if resp.StatusCode == http.StatusOK {
 		Logger.Debug(fmt.Sprintf("Memoria confirmo des-suspension PID %d: %s", pid, string(resBody)))
 		return true
@@ -1296,7 +1296,7 @@ func RecibirHandshakeIo(w http.ResponseWriter, r *http.Request) {
 		Logger.Error(fmt.Sprintf("Error al decodificar handshake: %s", err))
 	}
 
-	Logger.Debug(fmt.Sprintf("Dispositivo recibido:\nNombre: %s\nIP: %s\nPuerto: %d\n", handshake.Nombre, handshake.IP, handshake.Puerto))
+	Logger.Debug(fmt.Sprintf("Dispositivo recibido:\nNombre: %s\nIP: %s\nPuerto: %d", handshake.Nombre, handshake.IP, handshake.Puerto))
 	RegistrarModulo(handshake.Nombre, handshake.IP, handshake.Puerto)
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("Handshake OK"))
@@ -1309,10 +1309,10 @@ func EnviarPedidoIO(io *DispositivoIO, pid int, duracion int) {
 	})
 
 	url := fmt.Sprintf("http://%s:%d/solicitar-io", io.IP, io.Puerto)
-	Logger.Debug(fmt.Sprintf("Pedido IO enviando a %s: PID=%d, Duracion=%dms\n", io.Nombre, pid, duracion))
+	Logger.Debug(fmt.Sprintf("Pedido IO enviando a %s: PID=%d, Duracion=%dms", io.Nombre, pid, duracion))
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		Logger.Error(fmt.Sprintf("Error al enviar al modulo IO (%s): %s\n", io.Nombre, err))
+		Logger.Error(fmt.Sprintf("Error al enviar al modulo IO (%s): %s", io.Nombre, err))
 		return
 	}
 	Logger.Debug(fmt.Sprintf("Pedido IO enviado correctamente PID <%d>", pid))
@@ -1336,7 +1336,7 @@ func RecibirHandshakeCPU(w http.ResponseWriter, r *http.Request) {
 
 	RegistrarCPU(handshake.Identificador, handshake.IP, handshake.Puerto)
 
-	fmt.Printf("CPU conectada: %s (%s:%d)\n", handshake.Identificador, handshake.IP, handshake.Puerto)
+	fmt.Printf("CPU conectada: %s (%s:%d)", handshake.Identificador, handshake.IP, handshake.Puerto)
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("Handshake CPU recibido"))
 }
@@ -1375,11 +1375,11 @@ func EnviarADispatch(cpu *CPU, pid int, pc int) {
 	url := fmt.Sprintf("http://%s:%d/dispatch", cpu.IP, cpu.Puerto)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		Logger.Error(fmt.Sprintf("Error al enviar proceso a CPU %s: %s\n", cpu.ID, err))
+		Logger.Error(fmt.Sprintf("Error al enviar proceso a CPU %s: %s", cpu.ID, err))
 		return
 	}
 	defer resp.Body.Close()
-	Logger.Debug(fmt.Sprintf("Proceso %d enviado a CPU %s\n", pid, cpu.ID))
+	Logger.Debug(fmt.Sprintf("Proceso %d enviado a CPU %s", pid, cpu.ID))
 }
 func CheckInterrut(cpu *CPU, pid int) {
 	body, _ := json.Marshal(map[string]int{
@@ -1388,11 +1388,11 @@ func CheckInterrut(cpu *CPU, pid int) {
 	url := fmt.Sprintf("http://%s:%d/check-interrupt", cpu.IP, cpu.Puerto)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		Logger.Error(fmt.Sprintf("Error al interrupcion del proceso a CPU %s: %s\n", cpu.ID, err))
+		Logger.Error(fmt.Sprintf("Error al interrupcion del proceso a CPU %s: %s", cpu.ID, err))
 		return
 	}
 	defer resp.Body.Close()
-	Logger.Debug(fmt.Sprintf("Interrumpicion del proceso %d enviado a CPU %s\n", pid, cpu.ID))
+	Logger.Debug(fmt.Sprintf("Interrumpicion del proceso %d enviado a CPU %s", pid, cpu.ID))
 }
 
 func EnviarAContinuarCPU(cpu *CPU, pid int, findeproceso bool) {
@@ -1415,12 +1415,12 @@ func EnviarAContinuarCPU(cpu *CPU, pid int, findeproceso bool) {
 
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
-		Logger.Error(fmt.Sprintf("Error al enviar confirmacion a CPU %s: %s\n", cpu.ID, err))
+		Logger.Error(fmt.Sprintf("Error al enviar confirmacion a CPU %s: %s", cpu.ID, err))
 		return
 	}
 	defer resp.Body.Close()
 
-	Logger.Debug(fmt.Sprintf("Enviando confirmacion exitosa de motivo: < > del PID%d a CPU %s\n", pid, cpu.ID))
+	Logger.Debug(fmt.Sprintf("Enviando confirmacion exitosa de motivo: < > del PID%d a CPU %s", pid, cpu.ID))
 }
 
 // ---------------CPU---------------
@@ -1654,14 +1654,14 @@ func IO(nombreIO string, duracionMs int) {
 			go ManejarRespuestaIO()
 		})
 	} else {
-		Logger.Debug(fmt.Sprintf("IO %s ocupado. Bloqueando proceso en la cola de IO <%s>.\n", nombreIO, nombreIO))
+		Logger.Debug(fmt.Sprintf("IO %s ocupado. Bloqueando proceso en la cola de IO <%s>.", nombreIO, nombreIO))
 		AgregarABloqueados(procesoIO)
 	}
 }
 
 func ValidarDispositivoIO(nombreIO string, pid int) bool {
 	if !Existe(nombreIO) {
-		Logger.Error(fmt.Sprintf("IO %s no existe. Enviando proceso a EXIT.\n", nombreIO))
+		Logger.Error(fmt.Sprintf("IO %s no existe. Enviando proceso a EXIT.", nombreIO))
 		ColaExit.mutexColaPID.Lock()
 		ColaExit.EncolarPID(pid)
 		ColaExit.mutexColaPID.Unlock()
@@ -1688,11 +1688,11 @@ func ManejarRespuestaIO() {
 			io := ObtenerDisponible(mensaje.Dispositivo)
 			EnviarPedidoIO(io, siguienteProceso.Pid, siguienteProceso.Duracion)
 			Ocupar(mensaje.Dispositivo, siguienteProceso)
-			Logger.Debug(fmt.Sprintf("Enviando proceso %d al IO %s.\n", siguienteProceso.Pid, mensaje.Dispositivo))
+			Logger.Debug(fmt.Sprintf("Enviando proceso %d al IO %s.", siguienteProceso.Pid, mensaje.Dispositivo))
 			return
 
 		} else {
-			Logger.Debug(fmt.Sprintf("No hay mas procesos esperando a IO %s.\n", mensaje.Dispositivo))
+			Logger.Debug(fmt.Sprintf("No hay mas procesos esperando a IO %s.", mensaje.Dispositivo))
 
 		}
 

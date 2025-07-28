@@ -277,6 +277,8 @@ func IniciarConfiguracion() error {
 	}
 	defer configFile.Close()
 
+	globals.ClientConfig = &globals.Config{}
+
 	jsonParser := json.NewDecoder(configFile)
 	if err := jsonParser.Decode(globals.ClientConfig); err != nil {
 		return err

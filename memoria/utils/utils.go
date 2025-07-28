@@ -675,6 +675,7 @@ func LiberarMemoriaFisica(pid int) (int, error) {
 func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	var req globals.PIDRequest
 
+	Logger.Debug("llego notificacion de des-suspension")
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		Logger.Error(fmt.Sprintf("error al decodificar JSON de des-suspension: %s", err))
 		http.Error(w, "error al decodificar JSON", http.StatusBadRequest)
@@ -685,19 +686,19 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	globals.MutexTablasDeMemoria.RLock()
 	_, ok := globals.TablasDeMemoria[pid]
 	globals.MutexTablasDeMemoria.RUnlock()
-	if ok {
+	if !ok {
 		Logger.Warn(fmt.Sprintf("proceso PID %d ya esta en memoria, no se puede des-suspender", pid))
 		http.Error(w, "proceso ya en memoria", http.StatusConflict)
 		return
 	}
-
+	Logger.Debug("Log antes de que cargue el proceso desde swap")
 	// Cargar el proceso desde SWAP
 	if err := CargarProcesoDesdeSwap(pid); err != nil {
 		Logger.Error(fmt.Sprintf("error al cargar el proceso PID %d desde SWAP", pid))
 		http.Error(w, "error al cargar desde SWAP", http.StatusInternalServerError)
 		return
 	}
-
+	Logger.Debug("Cargo el proceos de swap")
 	time.Sleep(time.Duration(globals.ClientConfig.SwapDelay) * time.Millisecond)
 
 	globals.MutexMetricasPorProceso.Lock()
@@ -806,10 +807,12 @@ func EliminarProcesoDeSwap(pid int) error {
 		return fmt.Errorf("error al posicionarse en SWAP: %s", err)
 	}
 
-	if err := LimpiarRangoEnArchivo(file, mapaSwap.Base, mapaSwap.Limite); err != nil {
-		return err
-	}
+	/*
+		if err := LimpiarRangoEnArchivo(file, mapaSwap.Base, mapaSwap.Limite); err != nil {
+			return err
+		}
 
+	*/
 	if err := LiberarMemoriaSwap(pid); err != nil {
 		return err
 	}
@@ -910,7 +913,7 @@ func GuardarProcesoEnSwap(pid int) error {
 	}
 
 	// Abrir o crear el archivo SWAP
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0666)
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0666)
 	if err != nil {
 		return fmt.Errorf("error al abrir archivo SWAP: %s", err)
 	}
@@ -966,6 +969,7 @@ func EscribirMarcosSecuencialmente(file *os.File, pid int) error {
 		if _, err := file.Write(contenidoMarco); err != nil {
 			return fmt.Errorf("error al escribir marco %d (indice %d) en SWAP: %w", marco, i, err)
 		}
+		file.WriteString("\n")
 	}
 	return nil
 }
@@ -983,8 +987,9 @@ func GuardarEnMapaDeSwap(pid int, base int64, limite int64) {
 
 // Devuelve struct con base y limite de un proceso en SWAP
 func CargarMapaDeSwap(pid int) (globals.InfoProcesoSWAP, error) {
-	globals.MutexArchivoSwap.Lock()
-	defer globals.MutexArchivoSwap.Unlock()
+	// Logger.Debug("Se quedo adentro de cargar mapa de swap")
+	// globals.MutexArchivoSwap.Lock()
+	// defer globals.MutexArchivoSwap.Unlock()
 
 	mapaSwap := globals.ProcesosEnSwap[pid]
 	if mapaSwap == nil {
@@ -1006,25 +1011,29 @@ func CargarProcesoDesdeSwap(pid int) error {
 		return fmt.Errorf("error al abrir archivo SWAP: %s", err)
 	}
 	defer file.Close()
+	Logger.Debug("Se abrio el archivo SWAP")
 
 	mapaSwap, err := CargarMapaDeSwap(pid)
 	if err != nil {
 		return fmt.Errorf("error al cargar mapa de SWAP para PID %d: %s", pid, err)
 	}
-
+	Logger.Debug(("Se cargo el mapa interno de SWAP"))
 	if _, err := file.Seek(int64(mapaSwap.Base), io.SeekStart); err != nil {
 		return fmt.Errorf("error al posicionarse en SWAP: %s", err)
 	}
+	Logger.Debug("Se posicio en la posicion requerida")
 
 	datosProceso, err := LeerProcesoDesdeSWAP(file, mapaSwap.Limite-mapaSwap.Base)
 	if err != nil {
 		return err
 	}
+	Logger.Debug("Se leyó correctamente el archivo SWAP")
 
 	if err := RecorrerYEscribirMarcos(pid, datosProceso); err != nil {
 		return err
 	}
-	LimpiarRangoEnArchivo(file, mapaSwap.Base, mapaSwap.Limite)
+	Logger.Debug("Se escribió en memoria el archivo SWAP")
+	//LimpiarRangoEnArchivo(file, mapaSwap.Base, mapaSwap.Limite)
 	LiberarMemoriaSwap(pid)
 
 	Logger.Debug(fmt.Sprintf("Proceso PID %d cargado desde SWAP (fue eliminado del archivo)", pid))
@@ -1032,13 +1041,32 @@ func CargarProcesoDesdeSwap(pid int) error {
 }
 
 func LeerProcesoDesdeSWAP(file *os.File, size int64) ([]byte, error) {
+	reader := bufio.NewReader(file)
+	var datosProceso []byte
+	var totalLeido int64
 
-	pathBytes := make([]byte, size)
-	if _, err := io.ReadFull(file, pathBytes); err != nil {
-		return nil, fmt.Errorf("error al leer path del proceso: %s", err)
+	for totalLeido < size {
+		linea, err := reader.ReadSlice('\n')
+		if err != nil {
+			if err == io.EOF && len(linea) == 0 {
+				break
+			}
+			return nil, fmt.Errorf("error al leer marco desde SWAP: %w", err)
+		}
+
+		// Verificar que la linea tenga al menos 1 byte (\n)
+		if len(linea) == 0 {
+			continue
+		}
+
+		// Remover '\n' final
+		marco := linea[:len(linea)-1]
+		datosProceso = append(datosProceso, marco...)
+
+		totalLeido += int64(len(linea))
 	}
 
-	return pathBytes, nil
+	return datosProceso, nil
 }
 
 func RecorrerYEscribirMarcos(pid int, contenido []byte) error {
@@ -1068,9 +1096,48 @@ func RecorrerYEscribirMarcos(pid int, contenido []byte) error {
 	return nil
 }
 
+/*
+	func RecorrerYEscribirMarcos(pid int, contenido []byte) error {
+		globals.MutexTablasDeMemoria.Lock()
+		defer globals.MutexTablasDeMemoria.Unlock()
+
+		tamPagina := globals.ClientConfig.PageSize
+		tablaRaiz := globals.TablasDeMemoria[pid].TablaRaiz
+
+		var escribir func(tabla globals.TablaNivel) error
+		escribir = func(tabla globals.TablaNivel) error {
+			for _, entrada := range tabla {
+				if entrada.Presente {
+					if len(contenido) < tamPagina {
+						return fmt.Errorf("contenido insuficiente para llenar marco (restan %d bytes)", len(contenido))
+					}
+
+					marco, err := ReservarYDevolverMarcoLibre()
+					if err != nil {
+						return err
+					}
+
+					entrada.Marco = marco // ← Esto funciona porque `entrada` es *EntradaTabla
+
+					EscribirMarcoCompleto(pid, marco, contenido[:tamPagina])
+					contenido = contenido[tamPagina:]
+				}
+
+				if entrada.Subtabla != nil {
+					if err := escribir(*entrada.Subtabla); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+
+		return escribir(tablaRaiz)
+	}
+*/
 func LiberarMemoriaSwap(pid int) error {
-	globals.MutexArchivoSwap.Lock()
-	defer globals.MutexArchivoSwap.Unlock()
+	//globals.MutexArchivoSwap.Lock()
+	//defer globals.MutexArchivoSwap.Unlock()
 
 	proc, ok := globals.ProcesosEnSwap[pid]
 	if !ok {
@@ -1166,7 +1233,7 @@ func GenerarArchivoMemoryDump(pid int) error {
 			continue
 		}
 
-		file.WriteString(fmt.Sprintf("Marco %d (Indice %d):\n", marco, i))
+		file.WriteString(fmt.Sprintf("Marco %d:\n", marco))
 		if _, err := file.Write(contVal); err != nil {
 			Logger.Error("Fallo al escribir marco en dump", "marco", marco, "indice", i, "error", err)
 			return fmt.Errorf("error al escribir marco %d (indice %d) en dump: %w", marco, i, err)
