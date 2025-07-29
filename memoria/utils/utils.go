@@ -104,7 +104,7 @@ func InicializarMetricas(pid int) {
 
 // Dividir la memoria en marcos
 // devuelve una porcion de memoria correspondiente al marco dado
-func ObtenerMarco(n int) ([]byte, error) {
+func ObtenerContenidoMarco(n int) ([]byte, error) {
 	globals.MutexMemoriaFisica.Lock()
 	defer globals.MutexMemoriaFisica.Unlock()
 
@@ -345,7 +345,7 @@ func ObtenerMarcoDesdeIndices(pid int, indices []int) (int, error) {
 	return -1, fmt.Errorf("no se pudo obtener el marco")
 }
 
-func ObtenerMarcosDeProceso(pid int) ([]int, error) {
+func ObtenerMarcosDeProceso(pid int) ([]globals.OrdenDeSwap, error) {
 	globals.MutexTablasDeMemoria.Lock()
 	defer globals.MutexTablasDeMemoria.Unlock()
 
@@ -355,34 +355,41 @@ func ObtenerMarcosDeProceso(pid int) ([]int, error) {
 		return nil, fmt.Errorf("proceso con PID %d no encontrado", pid)
 	}
 
-	marcos := RecorrerTablaParaObtenerMarcos(proceso.TablaRaiz)
-	Logger.Debug(fmt.Sprintf("## PID: %d - Marquitos encontrados: %v", pid, marcos))
+	marcosOrdenados := RecorrerTablaRecursivamente(proceso.TablaRaiz, []int{})
 
-	if len(marcos) == 0 {
+	Logger.Debug(fmt.Sprintf("## PID: %d - Marquitos encontrados: %v", pid, marcosOrdenados))
+
+	if len(marcosOrdenados) == 0 {
 		Logger.Warn(fmt.Sprintf("no se encontraron marcos para el proceso con PID %d", pid))
 		return nil, nil
 	}
 
-	return marcos, nil
+	return marcosOrdenados, nil
 }
 
-// devuelve todos los marcos de un proceso   recorrindo la tabla de paginas
-func RecorrerTablaParaObtenerMarcos(tabla globals.TablaNivel) []int {
-	marcos := []int{}
+func RecorrerTablaRecursivamente(tabla globals.TablaNivel, rutaActual []int) []globals.OrdenDeSwap {
+	var resultado []globals.OrdenDeSwap
 
-	for _, entrada := range tabla {
+	for indice, entrada := range tabla {
 		if entrada == nil {
 			continue
 		}
+
+		nuevaRuta := append([]int{}, rutaActual...)
+		nuevaRuta = append(nuevaRuta, indice)
+
 		if entrada.Subtabla != nil {
-			pagina := RecorrerTablaParaObtenerMarcos(*entrada.Subtabla)
-			marcos = append(marcos, pagina...)
+			resultado = append(resultado, RecorrerTablaRecursivamente(*entrada.Subtabla, nuevaRuta)...)
 		} else if entrada.Presente {
-			Logger.Debug(fmt.Sprintf("valor%d", entrada.Marco))
-			marcos = append(marcos, entrada.Marco)
+			Logger.Debug(fmt.Sprintf("Marco presente en ruta %v: marco=%d", nuevaRuta, entrada.Marco))
+			resultado = append(resultado, globals.OrdenDeSwap{
+				Indices: nuevaRuta,
+				Marco:   entrada.Marco,
+			})
 		}
 	}
-	return marcos
+
+	return resultado
 }
 
 func CalcularMarcosNecesarios(tamanio int, pageSize int) (int, error) {
@@ -418,7 +425,7 @@ func LeerDireccionFisica(w http.ResponseWriter, r *http.Request) {
 	}
 	globals.MutexTablasDeMemoria.RUnlock()
 
-	marcoContenido, err := ObtenerMarco(peticion.Marco)
+	marcoContenido, err := ObtenerContenidoMarco(peticion.Marco)
 	if err != nil {
 		Logger.Error(fmt.Sprintf("error al obtener marco %d: %s", peticion.Marco, err))
 		return
@@ -495,7 +502,7 @@ func EscribirDireccionFisica(w http.ResponseWriter, r *http.Request) {
 
 	globals.MutexTablasDeMemoria.Unlock()
 
-	marcoContenido, err := ObtenerMarco(peticion.Marco)
+	marcoContenido, err := ObtenerContenidoMarco(peticion.Marco)
 	if err != nil {
 		Logger.Error(fmt.Sprintf("error al obtener marco %d: %s", peticion.Marco, err))
 		return
@@ -551,7 +558,7 @@ func LeerPagina(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	marcoContenido, err := ObtenerMarco(peticion.Marco)
+	marcoContenido, err := ObtenerContenidoMarco(peticion.Marco)
 	if err != nil {
 		Logger.Error(fmt.Sprintf("error al obtener marco %d: %s", peticion.Marco, err))
 		http.Error(w, "error al obtener marco", http.StatusInternalServerError)
@@ -651,14 +658,19 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 }
 
 func LiberarMemoriaFisica(pid int) (int, error) {
-	marcos, err := ObtenerMarcosDeProceso(pid)
+	marcosOrdenados, err := ObtenerMarcosDeProceso(pid)
 
-	if marcos == nil {
+	if marcosOrdenados == nil {
 		return 0, nil
 	}
 
 	if err != nil {
 		return -1, fmt.Errorf("error al obtener marcos del proceso PID %d: %s", pid, err)
+	}
+
+	var marcos []int
+	for _, orden := range marcosOrdenados {
+		marcos = append(marcos, orden.Marco)
 	}
 
 	err = LiberarMarcos(marcos)
@@ -668,7 +680,7 @@ func LiberarMemoriaFisica(pid int) (int, error) {
 
 	Logger.Debug(fmt.Sprintf("memoria liberada para el proceso PID %d", pid))
 
-	return len(marcos), nil
+	return len(marcosOrdenados), nil
 }
 
 // --- Des-Suspension del Proceso ---
@@ -742,7 +754,7 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if globals.MetricasPorProceso[aviso.Pid].BajadasSwap > 0 {
+	if ok := globals.ProcesosEnSwap[aviso.Pid]; ok != nil {
 		if err := EliminarProcesoDeSwap(aviso.Pid); err != nil {
 			Logger.Error(fmt.Sprintf("error al liberar memoria en SWAP del proceso PID %d: %s", aviso.Pid, err))
 			http.Error(w, "error al liberar memoria en SWAP", http.StatusInternalServerError)
@@ -930,7 +942,8 @@ func GuardarProcesoEnSwap(pid int) error {
 		return fmt.Errorf("error al posicionarse al final del archivo SWAP: %s", err)
 	}
 
-	if err := EscribirMarcosSecuencialmente(file, pid); err != nil {
+	ordenMarcos, err := EscribirMarcosEnOrden(file, pid)
+	if err != nil {
 		return fmt.Errorf("error al escribir paginas en SWAP: %s", err)
 	}
 
@@ -941,7 +954,7 @@ func GuardarProcesoEnSwap(pid int) error {
 	}
 
 	// Guardar en el mapa de procesos en SWAP
-	GuardarEnMapaDeSwap(pid, base, limite)
+	GuardarEnMapaDeSwap(pid, base, limite, ordenMarcos)
 
 	Logger.Debug(fmt.Sprintf("proceso PID %d guardado correctamente en SWAP", pid))
 	return nil
@@ -954,27 +967,28 @@ func ProcesoYaExisteEnSwap(pid int) bool {
 	return existe
 }
 
-func EscribirMarcosSecuencialmente(file *os.File, pid int) error {
-	marcos, err := ObtenerMarcosDeProceso(pid)
+func EscribirMarcosEnOrden(file *os.File, pid int) ([]globals.OrdenDeSwap, error) {
+	ordenMarcos, err := ObtenerMarcosDeProceso(pid)
 	if err != nil {
-		return fmt.Errorf("error al obtener marcos del proceso PID %d: %s", pid, err)
+		return nil, fmt.Errorf("error al obtener marcos del proceso PID %d: %s", pid, err)
 	}
 
-	for i, marco := range marcos {
-		contenidoMarco, err := ObtenerMarco(marco)
+	for i, ordenMarco := range ordenMarcos {
+		contenidoMarco, err := ObtenerContenidoMarco(ordenMarco.Marco)
 		if err != nil {
-			return fmt.Errorf("error al obtener contenido del marco %d (indice %d): %w", marco, i, err)
+			return nil, fmt.Errorf("error al obtener contenido del marco %d (indice %d): %w", ordenMarco.Marco, i, err)
 		}
 
 		if _, err := file.Write(contenidoMarco); err != nil {
-			return fmt.Errorf("error al escribir marco %d (indice %d) en SWAP: %w", marco, i, err)
+			return nil, fmt.Errorf("error al escribir marco %d (indice %d) en SWAP: %w", ordenMarco.Marco, i, err)
 		}
 		file.WriteString("\n")
 	}
-	return nil
+
+	return ordenMarcos, nil
 }
 
-func GuardarEnMapaDeSwap(pid int, base int64, limite int64) {
+func GuardarEnMapaDeSwap(pid int, base int64, limite int64, orden []globals.OrdenDeSwap) {
 	globals.MutexArchivoSwap.Lock()
 	defer globals.MutexArchivoSwap.Unlock()
 
@@ -982,15 +996,12 @@ func GuardarEnMapaDeSwap(pid int, base int64, limite int64) {
 		Pid:    pid,
 		Base:   base,
 		Limite: limite,
+		Orden:  orden,
 	}
 }
 
 // Devuelve struct con base y limite de un proceso en SWAP
 func CargarMapaDeSwap(pid int) (globals.InfoProcesoSWAP, error) {
-	// Logger.Debug("Se quedo adentro de cargar mapa de swap")
-	// globals.MutexArchivoSwap.Lock()
-	// defer globals.MutexArchivoSwap.Unlock()
-
 	mapaSwap := globals.ProcesosEnSwap[pid]
 	if mapaSwap == nil {
 		return globals.InfoProcesoSWAP{}, fmt.Errorf("proceso PID %d no encontrado en SWAP", pid)
@@ -1023,15 +1034,39 @@ func CargarProcesoDesdeSwap(pid int) error {
 	}
 	Logger.Debug("Se posicio en la posicion requerida")
 
-	datosProceso, err := LeerProcesoDesdeSWAP(file, mapaSwap.Limite-mapaSwap.Base)
+	datosProceso, err := LeerProcesoDesdeSWAP(file, mapaSwap.Base, mapaSwap.Limite)
 	if err != nil {
 		return err
 	}
 	Logger.Debug("Se leyó correctamente el archivo SWAP")
 
-	if err := RecorrerYEscribirMarcos(pid, datosProceso); err != nil {
+	var marcos []int
+
+	for i := 0; i < len(mapaSwap.Orden); i++ {
+		marco, err := ReservarYDevolverMarcoLibre()
+		if err != nil {
+			return fmt.Errorf("error al reservar marco para el proceso PID %d: %s", pid, err)
+		}
+		Logger.Debug(fmt.Sprintf("Marco %d reservado para PID %d", marco, pid))
+		marcos = append(marcos, marco)
+	}
+
+	Logger.Debug(fmt.Sprintf("Se reservaron %v marcos para el proceso PID %d", marcos, pid))
+
+	Logger.Debug(fmt.Sprintf("Los datos obtenidos fueron: %s", string(datosProceso)))
+
+	if err := RecorrerYEscribirMarcosOrdenados(pid, marcos, datosProceso, mapaSwap.Orden); err != nil {
 		return err
 	}
+
+	for _, marco := range marcos {
+		contenidoGuardado, err := ObtenerContenidoMarco(marco)
+		if err != nil {
+			return fmt.Errorf("error al obtener contenido del marco %d: %s", marco, err)
+		}
+		Logger.Debug(fmt.Sprintf("Marco %d con contenido %v", marco, contenidoGuardado))
+	}
+
 	Logger.Debug("Se escribió en memoria el archivo SWAP")
 	//LimpiarRangoEnArchivo(file, mapaSwap.Base, mapaSwap.Limite)
 	LiberarMemoriaSwap(pid)
@@ -1040,101 +1075,112 @@ func CargarProcesoDesdeSwap(pid int) error {
 	return nil
 }
 
-func LeerProcesoDesdeSWAP(file *os.File, size int64) ([]byte, error) {
+func LeerProcesoDesdeSWAP(file *os.File, base int64, limite int64) ([]byte, error) {
+	tamano := limite - base
+	if tamano <= 0 {
+		return nil, fmt.Errorf("rango inválido: base=%d, limite=%d", base, limite)
+	}
+
+	if _, err := file.Seek(base, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("error al posicionarse en el archivo SWAP: %w", err)
+	}
+
 	reader := bufio.NewReader(file)
 	var datosProceso []byte
 	var totalLeido int64
+	tamPagina := globals.ClientConfig.PageSize
+	lineSize := tamPagina + 1 // +1 por el \n
 
-	for totalLeido < size {
-		linea, err := reader.ReadSlice('\n')
-		if err != nil {
-			if err == io.EOF && len(linea) == 0 {
-				break
-			}
-			return nil, fmt.Errorf("error al leer marco desde SWAP: %w", err)
+	for totalLeido < tamano {
+		linea, err := reader.ReadBytes('\n')
+		if err != nil && err != io.EOF {
+			return nil, fmt.Errorf("error al leer desde SWAP: %w", err)
 		}
 
-		// Verificar que la linea tenga al menos 1 byte (\n)
-		if len(linea) == 0 {
-			continue
+		// Eliminar el \n si existe
+		if len(linea) > 0 && linea[len(linea)-1] == '\n' {
+			linea = linea[:len(linea)-1]
 		}
 
-		// Remover '\n' final
-		marco := linea[:len(linea)-1]
-		datosProceso = append(datosProceso, marco...)
+		if len(linea) != tamPagina {
+			return nil, fmt.Errorf("línea con tamaño incorrecto: se esperaban %d bytes pero se leyeron %d", tamPagina, len(linea))
+		}
 
-		totalLeido += int64(len(linea))
+		datosProceso = append(datosProceso, linea...)
+		totalLeido += int64(lineSize)
+
+		if err == io.EOF {
+			break
+		}
 	}
 
 	return datosProceso, nil
 }
 
-func RecorrerYEscribirMarcos(pid int, contenido []byte) error {
+func RecorrerYEscribirMarcosOrdenados(pid int, marcos []int, contenido []byte, ordenMarcos []globals.OrdenDeSwap) error {
+	tamPagina := globals.ClientConfig.PageSize
+	if len(marcos) != len(ordenMarcos) {
+		return fmt.Errorf("cantidad de marcos (%d) no coincide con cantidad de entradas (%d)", len(marcos), len(ordenMarcos))
+	}
+	totalBytes := len(marcos) * tamPagina
+	if len(contenido) < totalBytes {
+		return fmt.Errorf("contenido insuficiente: se esperaban al menos %d bytes, pero hay %d", totalBytes, len(contenido))
+	}
 	globals.MutexTablasDeMemoria.Lock()
 	defer globals.MutexTablasDeMemoria.Unlock()
 
-	tamPagina := globals.ClientConfig.PageSize
 	tabla := globals.TablasDeMemoria[pid].TablaRaiz
-
-	for _, entrada := range tabla {
-		if entrada.Presente {
-			marco, err := ReservarYDevolverMarcoLibre()
-			if err != nil {
-				return err
-			}
-			entrada.Marco = marco
-
-			EscribirMarcoCompleto(pid, marco, contenido[:tamPagina])
-			contenido = contenido[tamPagina:]
-
+	// Asigno marcos y rutas
+	for i, ordenMarco := range ordenMarcos {
+		entrada, err := buscarEntradaPorRuta(tabla, ordenMarco.Indices)
+		if err != nil {
+			return fmt.Errorf("no se pudo encontrar la entrada para la ruta %v: %w", ordenMarco.Indices, err)
 		}
-		if entrada.Subtabla != nil {
-			RecorrerTablaParaObtenerMarcos(*entrada.Subtabla)
-		}
+		entrada.Marco = marcos[i]
+		entrada.Presente = true
+		Logger.Debug(fmt.Sprintf("Asignado marco %d en ruta %v", marcos[i], ordenMarco.Indices))
+	}
+
+	// Escribo fuera del lock para no bloquear durante I/O
+	offset := 0
+	for i, ordenMarco := range ordenMarcos {
+		marco := marcos[i]
+		Logger.Debug(fmt.Sprintf("Escribiendo marco %d para PID %d en ruta %v (offset %d)", marco, pid, ordenMarco.Indices, offset))
+		EscribirMarcoCompleto(marco, pid, contenido[offset:offset+tamPagina])
+		Logger.Debug(fmt.Sprintf("En el PID <%d> se escribio: %s", pid, string(contenido[offset:offset+tamPagina])))
+		offset += tamPagina
+
 	}
 
 	return nil
 }
 
-/*
-	func RecorrerYEscribirMarcos(pid int, contenido []byte) error {
-		globals.MutexTablasDeMemoria.Lock()
-		defer globals.MutexTablasDeMemoria.Unlock()
-
-		tamPagina := globals.ClientConfig.PageSize
-		tablaRaiz := globals.TablasDeMemoria[pid].TablaRaiz
-
-		var escribir func(tabla globals.TablaNivel) error
-		escribir = func(tabla globals.TablaNivel) error {
-			for _, entrada := range tabla {
-				if entrada.Presente {
-					if len(contenido) < tamPagina {
-						return fmt.Errorf("contenido insuficiente para llenar marco (restan %d bytes)", len(contenido))
-					}
-
-					marco, err := ReservarYDevolverMarcoLibre()
-					if err != nil {
-						return err
-					}
-
-					entrada.Marco = marco // ← Esto funciona porque `entrada` es *EntradaTabla
-
-					EscribirMarcoCompleto(pid, marco, contenido[:tamPagina])
-					contenido = contenido[tamPagina:]
-				}
-
-				if entrada.Subtabla != nil {
-					if err := escribir(*entrada.Subtabla); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
-		}
-
-		return escribir(tablaRaiz)
+// Función auxiliar que, dado el árbol de tablas, sigue la ruta de índices para obtener la entrada deseada
+func buscarEntradaPorRuta(tabla globals.TablaNivel, ruta []int) (*globals.EntradaTabla, error) {
+	if len(ruta) == 0 {
+		return nil, fmt.Errorf("ruta vacía")
 	}
-*/
+
+	actual := tabla
+	var entrada *globals.EntradaTabla
+	for i, indice := range ruta {
+		entrada = actual[indice]
+		if entrada == nil {
+			return nil, fmt.Errorf("entrada nil en índice %d", indice)
+		}
+		if i == len(ruta)-1 {
+			// Último nivel, devolvemos esta entrada
+			return entrada, nil
+		}
+		if entrada.Subtabla == nil {
+			return nil, fmt.Errorf("subtabla nil en índice %d pero la ruta continua", indice)
+		}
+		actual = *entrada.Subtabla
+	}
+
+	return nil, fmt.Errorf("ruta inválida")
+}
+
 func LiberarMemoriaSwap(pid int) error {
 	//globals.MutexArchivoSwap.Lock()
 	//defer globals.MutexArchivoSwap.Unlock()
@@ -1215,28 +1261,28 @@ func GenerarArchivoMemoryDump(pid int) error {
 	}
 	defer file.Close()
 
-	marcos, err := ObtenerMarcosDeProceso(pid)
+	ordenMarcos, err := ObtenerMarcosDeProceso(pid)
 	if err != nil {
 		return fmt.Errorf("error al obtener marcos del proceso PIDF %d: %s", pid, err)
 	}
 
-	for i, marco := range marcos {
-		contenido, err := ObtenerMarco(marco)
+	for i, ordenMarco := range ordenMarcos {
+		contenido, err := ObtenerContenidoMarco(ordenMarco.Marco)
 		if err != nil {
-			Logger.Error("Fallo al obtener marco", "marco", marco, "indice", i, "error", err)
-			return fmt.Errorf("error al obtener marco %d (indice %d): %w", marco, i, err)
+			Logger.Error("Fallo al obtener marco", "marco", ordenMarco.Marco, "indice", i, "error", err)
+			return fmt.Errorf("error al obtener marco %d (indice %d): %w", ordenMarco.Marco, i, err)
 		}
 
 		contVal := contenidoValido(contenido)
 		if len(contVal) == 0 {
-			Logger.Debug(fmt.Sprintf("Marco %d (indice %d) está vacío, se omite en dump", marco, i))
+			Logger.Debug(fmt.Sprintf("Marco %d (indice %d) está vacío, se omite en dump", ordenMarco.Marco, i))
 			continue
 		}
 
-		file.WriteString(fmt.Sprintf("Marco %d:\n", marco))
+		file.WriteString(fmt.Sprintf("Marco %d:\n", ordenMarco.Marco))
 		if _, err := file.Write(contVal); err != nil {
-			Logger.Error("Fallo al escribir marco en dump", "marco", marco, "indice", i, "error", err)
-			return fmt.Errorf("error al escribir marco %d (indice %d) en dump: %w", marco, i, err)
+			Logger.Error("Fallo al escribir marco en dump", "marco", ordenMarco.Marco, "indice", i, "error", err)
+			return fmt.Errorf("error al escribir marco %d (indice %d) en dump: %w", ordenMarco.Marco, i, err)
 		}
 		file.WriteString("\n")
 	}

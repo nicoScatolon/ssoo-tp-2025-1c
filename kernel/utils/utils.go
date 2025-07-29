@@ -746,14 +746,12 @@ func ProcesarResultadoCPU(resultado ResultadoCPU) {
 		ColaIO.EncolarPID(resultado.Pid)
 		ColaIO.mutexColaPID.Unlock()
 		IO(resultado.Argumento1, resultado.Argumento2)
-		EnviarAContinuarCPU(Cpu, resultado.Pid, false)
 	case "Dump memory":
 		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <DUMP_MEMORY>", resultado.Pid))
 		ColaDumpMemory.mutexColaPID.Lock()
 		ColaDumpMemory.EncolarPID(resultado.Pid)
 		ColaDumpMemory.mutexColaPID.Unlock()
 		DUMP_MEMORY()
-		//EnviarAContinuarCPU(Cpu, resultado.Pid, "")
 	case "Iniciar proceso":
 		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <INIT_PROC>", resultado.Pid))
 		INIT_PROC(resultado.Argumento1, resultado.Argumento2)
@@ -1140,7 +1138,7 @@ func RegistrarModulo(nombre string, ip string, puerto int) {
 		PIDActual: -1,
 	}
 	modulosIO[nombre] = append(modulosIO[nombre], nuevoDispositivo)
-	Logger.Debug(fmt.Sprintf("Dispositivo IO registrado: %s (%s:%d)", nombre, ip, puerto))
+	Logger.Debug(fmt.Sprintf("Dispositivo IO registrado: %q (%q:%d)", nombre, ip, puerto))
 }
 
 // verifica si un módulo IO está registrado
@@ -1336,7 +1334,7 @@ func RecibirHandshakeCPU(w http.ResponseWriter, r *http.Request) {
 
 	RegistrarCPU(handshake.Identificador, handshake.IP, handshake.Puerto)
 
-	fmt.Printf("CPU conectada: %s (%s:%d)", handshake.Identificador, handshake.IP, handshake.Puerto)
+	fmt.Printf("CPU conectada: %s (%s:%d)\n", handshake.Identificador, handshake.IP, handshake.Puerto)
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("Handshake CPU recibido"))
 }
@@ -1568,7 +1566,6 @@ func DUMP_MEMORY() {
 	ColaDumpMemory.mutexColaPID.Lock()
 	pid := ColaDumpMemory.DesencolarPID()
 	ColaDumpMemory.mutexColaPID.Unlock()
-	cpu := ObtenerCpuConPID(pid)
 	LiberarCPUConPID(pid)
 	select {
 	case CpuLibreChan <- struct{}{}:
@@ -1592,7 +1589,6 @@ func DUMP_MEMORY() {
 
 	if RealizarDumpMemory(pid) {
 		FinDump <- pid
-		EnviarAContinuarCPU(cpu, pid, false)
 	} else {
 		ColaExit.mutexColaPID.Lock()
 		ColaExit.EncolarPID(pid)

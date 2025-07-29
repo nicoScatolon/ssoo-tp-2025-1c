@@ -40,6 +40,7 @@ type ContextoEjecucion struct {
 }
 
 var TERMINADO = false // Indica si el CPU ha terminado su ejecución
+var TERMINADOMutex sync.Mutex
 
 // PID del proceso actualmente en ejecución
 var ContextoActualPID int = -1
@@ -87,18 +88,18 @@ type ParametrosLectura struct {
 }
 
 // Vectores y maps globales
-var TLB = make(map[int]*EntradaTLB)                 // clave: número de página
-var Cache = make(map[int]*EntradaCache)             // clave: número de página
+var TLB = make(map[int]*EntradaTLB) // clave: número de página
+var TLBMutex sync.Mutex
+
+var Cache = make(map[int]*EntradaCache) // clave: número de página
+var CacheMutex sync.Mutex
+
 var CanalesContinuar = make(map[int]chan Continuar) // PID → canal (con motivo)
+var CanalesMutex sync.Mutex
+
 var Interrupciones = make(map[int]chan struct{})
+var InterrupcionesMutex sync.Mutex
 
 // Estas deberían llevar mutex??
 var OrdenCache []int //Esto supongo que si
 var PunteroClock int // Diria que no, es unico en el sistema y solo se mueve cuando se intenta recorrer
-
-// MUTEX para evitar condiciones de carrera
-var TLBMutex sync.Mutex
-var CacheMutex sync.Mutex
-var CanalesMutex sync.Mutex
-var InterrupcionesMutex sync.Mutex
-var MutexContextoEje sync.Mutex

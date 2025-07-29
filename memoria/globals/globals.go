@@ -73,6 +73,11 @@ type InfoProcesoSWAP struct {
 	Pid    int
 	Base   int64
 	Limite int64
+	Orden  []OrdenDeSwap
+}
+type OrdenDeSwap struct {
+	Indices []int
+	Marco   int
 }
 
 type Metricas struct {
