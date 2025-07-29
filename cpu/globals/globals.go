@@ -102,4 +102,4 @@ var InterrupcionesMutex sync.Mutex
 
 // Estas deberían llevar mutex??
 var OrdenCache []int //Esto supongo que si
-var PunteroClock int // Diria que no, es unico en el sistema y solo se mueve cuando se intenta recorrer
+var PunteroClock []int // Diria que no, es unico en el sistema y solo se mueve cuando se intenta recorrer
