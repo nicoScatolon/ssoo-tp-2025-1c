@@ -183,7 +183,7 @@ func ConfigurarLogger(nombreModulo string, identificador string, nivel string) {
 	}
 
 	// Abrir archivo logs/<modulo>_<id>.log
-	nombreArchivo := fmt.Sprintf("logs/%s_%s.log", nombreModulo, identificador)
+	nombreArchivo := fmt.Sprintf("logs/%s_%s(%d).log", nombreModulo, identificador, globals.ClientConfig.PortIO)
 	archivo, err := os.OpenFile(nombreArchivo, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
 	if err != nil {
 		panic(fmt.Errorf("no se pudo abrir archivo de log %s: %w", nombreArchivo, err))

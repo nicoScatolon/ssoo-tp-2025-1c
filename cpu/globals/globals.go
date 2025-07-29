@@ -19,10 +19,10 @@ type Config struct {
 	CacheReplacement string `json:"cache_replacement"`
 	CacheDelay       int    `json:"cache_delay"`
 	LogLevel         string `json:"log_level"`
-	PageSize         int    `json:"page_size"`
-	EntriesPerPage   int    `json:"entries_per_page"`
-	NumberOfLevels   int    `json:"number_of_levels"`
 	NoopDelay        int    `json:"noop_delay"` //debe ser minimo
+	PageSize         int
+	EntriesPerPage   int
+	NumberOfLevels   int
 }
 
 var ConfigCPU *Config
@@ -32,6 +32,12 @@ type Handshake struct {
 	Identificador string `json:"identificador"`
 	IP            string `json:"ip"`
 	Puerto        int    `json:"puerto"`
+}
+
+type InfoMemoria struct {
+	PageSize          int `json:"page_size"`
+	EntradasPorPagina int `json:"entradas_por_pagina"`
+	NumeroDeNiveles   int `json:"numero_de_niveles"`
 }
 
 type ContextoEjecucion struct {
@@ -102,4 +108,4 @@ var InterrupcionesMutex sync.Mutex
 
 // Estas deberían llevar mutex??
 var OrdenCache []int //Esto supongo que si
-var PunteroClock []int // Diria que no, es unico en el sistema y solo se mueve cuando se intenta recorrer
+var PunteroClock int // Diria que no, es unico en el sistema y solo se mueve cuando se intenta recorrer

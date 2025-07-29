@@ -14,6 +14,8 @@ func main() {
 	// Solicitudes de Kernel
 	http.HandleFunc("/inicializar-proceso", utils.InicializarProceso)
 
+	http.HandleFunc("/obtener-datos-memoria", utils.ObtenerDatosMemoria)
+
 	//Instrucciones (CPU)
 	http.HandleFunc("/pedir-instruccion", utils.RecibirSolicitudDeIntruccionDeCPU)
 

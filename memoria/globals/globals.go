@@ -64,9 +64,10 @@ type TablaPorProceso struct { //una por PID
 	MarcosAsignados map[int]bool //marcos asignados al proceso
 }
 
-// revisar
-type Mensaje struct {
-	Mensaje string `json:"mensaje"`
+type InfoMemoria struct {
+	PageSize          int `json:"page_size"`
+	EntradasPorPagina int `json:"entradas_por_pagina"`
+	NumeroDeNiveles   int `json:"numero_de_niveles"`
 }
 
 type InfoProcesoSWAP struct {

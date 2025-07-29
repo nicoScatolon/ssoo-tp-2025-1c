@@ -18,6 +18,22 @@ import (
 	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
 )
 
+func ObtenerDatosMemoria(w http.ResponseWriter, r *http.Request) {
+	var info globals.InfoMemoria
+	info.PageSize = globals.ClientConfig.PageSize
+	info.EntradasPorPagina = globals.ClientConfig.EntriesPerPage
+	info.NumeroDeNiveles = globals.ClientConfig.NumberOfLevels
+
+	w.Header().Set("Content-Type", "application/json") // Indicás que devolvés JSON
+	w.WriteHeader(http.StatusOK)                       // Podés omitirlo, 200 OK es default
+
+	if err := json.NewEncoder(w).Encode(info); err != nil {
+		Logger.Error("Error al codificar respuesta JSON", "error", err)
+		http.Error(w, "Error al generar respuesta", http.StatusInternalServerError)
+		return
+	}
+}
+
 // memoria del usuario
 func InicializarEstructurasMemoria() {
 	globals.MemoriaFisica = make([]byte, globals.ClientConfig.MemorySize)
@@ -882,6 +898,8 @@ func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
+
 	globals.MutexInstruccionesPorProceso.RLock()
 	instrucciones, ok := globals.InstruccionesPorProceso[peticion.Pid]
 	globals.MutexInstruccionesPorProceso.RUnlock()
@@ -904,8 +922,6 @@ func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request) {
 	// Responde con la instruccion en formato JSON
 	resp := map[string]string{"instruccion": instruccion}
 	json.NewEncoder(w).Encode(resp)
-
-	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
 
 	globals.MutexMetricasPorProceso.Lock()
 	globals.MetricasPorProceso[peticion.Pid].Instrucciones++
@@ -1132,7 +1148,7 @@ func RecorrerYEscribirMarcosOrdenados(pid int, marcos []int, contenido []byte, o
 	tabla := globals.TablasDeMemoria[pid].TablaRaiz
 	// Asigno marcos y rutas
 	for i, ordenMarco := range ordenMarcos {
-		entrada, err := buscarEntradaPorRuta(tabla, ordenMarco.Indices)
+		entrada, err := BuscarEntradaPorRuta(tabla, ordenMarco.Indices)
 		if err != nil {
 			return fmt.Errorf("no se pudo encontrar la entrada para la ruta %v: %w", ordenMarco.Indices, err)
 		}
@@ -1156,7 +1172,7 @@ func RecorrerYEscribirMarcosOrdenados(pid int, marcos []int, contenido []byte, o
 }
 
 // Función auxiliar que, dado el árbol de tablas, sigue la ruta de índices para obtener la entrada deseada
-func buscarEntradaPorRuta(tabla globals.TablaNivel, ruta []int) (*globals.EntradaTabla, error) {
+func BuscarEntradaPorRuta(tabla globals.TablaNivel, ruta []int) (*globals.EntradaTabla, error) {
 	if len(ruta) == 0 {
 		return nil, fmt.Errorf("ruta vacía")
 	}

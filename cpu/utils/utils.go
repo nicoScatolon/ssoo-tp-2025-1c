@@ -29,9 +29,14 @@ func LevantarServidorHTTP(puerto int, mux *http.ServeMux) {
 func IniciarConfiguracionCPU(identificadorCPU string) {
 	globals.ConfigCPU = &globals.Config{}
 
-	configFile, err := os.Open("./configsCPU/config.json")
+	path := fmt.Sprintf("./configsCPU/%s-config.json", identificadorCPU)
+	configFile, err := os.Open(path)
 	if err != nil {
-		fmt.Println("Error al abrir config:", err) // Usa fmt si Logger no esta disponible aun
+		if os.IsNotExist(err) {
+			fmt.Printf("Archivo de configuración no encontrado: %s\n", path)
+		} else {
+			fmt.Printf("Error al abrir archivo de configuración: %v\n", err)
+		}
 		panic(err)
 	}
 	defer configFile.Close()
@@ -43,6 +48,36 @@ func IniciarConfiguracionCPU(identificadorCPU string) {
 	}
 
 	ConfigurarLogger(identificadorCPU)
+
+	ObtenerInfoDesdeMemoria()
+}
+
+func ObtenerInfoDesdeMemoria() {
+	url := fmt.Sprintf("http://%s:%d/obtener-datos-memoria", globals.ConfigCPU.IPMemoria, globals.ConfigCPU.PuertoMemoria)
+
+	resp, err := http.Get(url)
+	if err != nil {
+		Logger.Error("Error al conectarse con Memoria", "error", err)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		Logger.Error("Respuesta no exitosa desde Memoria", "status", resp.StatusCode)
+		return
+	}
+
+	var info globals.InfoMemoria
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		Logger.Error("Error al decodificar datos de Memoria", "error", err)
+		return
+	}
+
+	Logger.Debug("Datos obtenidos desde Memoria", "info", info)
+
+	globals.ConfigCPU.PageSize = info.PageSize
+	globals.ConfigCPU.EntriesPerPage = info.EntradasPorPagina
+	globals.ConfigCPU.NumberOfLevels = info.NumeroDeNiveles
 }
 
 // Handshake inicial
@@ -232,28 +267,34 @@ func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 
 	Logger.Debug(fmt.Sprintf("Proceso Actual <%d>", globals.ContextoActualPID))
 
-	globals.TERMINADOMutex.Lock()
-	globals.TERMINADO = false
-	globals.TERMINADOMutex.Unlock()
-	// <-EjecutarInstrucion (?
+	// globals.TERMINADOMutex.Lock()
+	// globals.TERMINADO = false
+	// globals.TERMINADOMutex.Unlock()
 
 	for {
 		globals.TERMINADOMutex.Lock()
 		if globals.TERMINADO {
+			globals.TERMINADO = false
 			globals.TERMINADOMutex.Unlock()
-			Logger.Debug("Ejecutando proceso exit")
+			Logger.Debug(fmt.Sprintf("Ejecutando proceso exit %d", ctx.PID))
 			return
 		}
 		globals.TERMINADOMutex.Unlock()
+
+		Logger.Debug("Antes de obtener instruccion")
 
 		instr, err := ObtenerInstruccion(*ctx)
 		if err != nil {
 			Logger.Error("Error al obtener instruccion", "error", err)
 			panic(err)
 		}
+
 		EjecutarInstruccion(instr, ctx)
 
+		Logger.Debug("Despues de ejecutar instruccion")
+
 		if VerificarInterrupcion(ctx.PID) {
+			GuardarPaginasDeCacheEnMemoria(ctx.PID)
 			LimpiarTLB()
 			LimpiarCache()
 			Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
@@ -1146,7 +1187,7 @@ func ActualizarPaginaEnCache(pagina int, offset int, nuevoContenido []byte) erro
 
 func AlgoritmoClock(pid int, paginaNueva int, nuevaEntrada *globals.EntradaCache) error {
 	for {
-		idx := globals.PunteroClock[globals.ConfigCPU.PuertoCPU] % len(globals.OrdenCache)
+		idx := globals.PunteroClock % len(globals.OrdenCache)
 		paginaVieja := globals.OrdenCache[idx]
 		entrada := globals.Cache[paginaVieja]
 
@@ -1170,94 +1211,84 @@ func AlgoritmoClock(pid int, paginaNueva int, nuevaEntrada *globals.EntradaCache
 
 			return nil
 		}
-		globals.PunteroClock[globals.ConfigCPU.PuertoCPU] = (idx + 1) % len(globals.OrdenCache)
+		globals.PunteroClock = (idx + 1) % len(globals.OrdenCache)
 	}
 }
 
 func AlgoritmoClockModificado(pid int, paginaNueva int, nuevaEntrada *globals.EntradaCache) error {
 	cantidadEntradas := len(globals.Cache)
-	if cantidadEntradas != len(globals.OrdenCache){
-		return  fmt.Errorf("cantidad de entradas de cache distinto de orden de cache")
+	if cantidadEntradas != len(globals.OrdenCache) {
+		return fmt.Errorf("cantidad de entradas de cache distinto de orden de cache")
 	}
-	
-	puntero := globals.PunteroClock[globals.ConfigCPU.PuertoCPU]
-	cache := globals.Cache
-	ordenCache := globals.OrdenCache
 
-	for i:=0; i < globals.ConfigCPU.CacheEntries; i++ { 
-		numPagina := ordenCache[puntero]
+	for {
+		puntero := globals.PunteroClock % cantidadEntradas
+		ordenCache := globals.OrdenCache
+		cache := globals.Cache
 
+		for i := 0; i < globals.ConfigCPU.CacheEntries; i++ {
+			numPagina := ordenCache[puntero]
+
+			if !cache[numPagina].Uso && !cache[numPagina].Modificado {
+				// Caso 0 0: reemplazar directamente
+				ReemplazarPagina(puntero, numPagina, paginaNueva, nuevaEntrada)
+				AvanzarPunteroClock(puntero)
+				Logger.Debug(fmt.Sprintf("Se encontro una pagina 0 0, reemplazando pagina %d por pagina %d", numPagina, paginaNueva))
+				return nil
+			}
+			puntero = AvanzarPunteroClock(puntero)
+		}
+
+		for i := 0; i < globals.ConfigCPU.CacheEntries; i++ {
+			numPagina := ordenCache[puntero]
+			//Caso 0 1: escribir a memoria y reemplazar
+			if !cache[numPagina].Uso && cache[numPagina].Modificado {
+				marco, _, err := TraducirDireccion(pid, numPagina, 0) // Asegurarse de que la pagina este en memoria
+				if err != nil {
+					return fmt.Errorf("error traduciendo direccion: %w", err)
+				}
+				err = EscribirPaginaCompleta(pid, marco, 0, cache[numPagina].Contenido)
+				if err != nil {
+					return fmt.Errorf("error escribiendo pagina modificada a memoria: %w", err)
+				}
+				Logger.Debug(fmt.Sprintf("Se encontro una pagina 0 1, reemplazando pagina %d por pagina %d y cargando en memoria", numPagina, paginaNueva))
+				Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Pagina: %d - Frame: %d", pid, numPagina, marco))
+
+				ReemplazarPagina(puntero, numPagina, paginaNueva, nuevaEntrada)
+				AvanzarPunteroClock(puntero)
+
+				return nil
+
+			} else {
+				// Caso 1 x: solo limpiar uso
+				cache[numPagina].Uso = false
+				Logger.Debug(fmt.Sprintf("No se encontraron paginas candidatas(1 X), limpiando uso de pagina %d", numPagina))
+				puntero = AvanzarPunteroClock(puntero)
+			}
+		}
 	}
-	
+}
 
-	
+func AvanzarPunteroClock(puntero int) int {
+	globals.PunteroClock = (puntero + 1) % len(globals.OrdenCache)
+	return globals.PunteroClock
 }
 
 func ReemplazarPagina(idx int, viejaPagina int, nuevaPagina int, nuevaEntrada *globals.EntradaCache) {
 	delete(globals.Cache, viejaPagina)
 	globals.OrdenCache[idx] = nuevaPagina
 	globals.Cache[nuevaPagina] = nuevaEntrada
-	globals.PunteroClock[globals.ConfigCPU.PuertoCPU] = (idx + 1) % len(globals.OrdenCache)
+	globals.PunteroClock = (idx + 1) % len(globals.OrdenCache)
 
 	Logger.Error(fmt.Sprintf("Reemplazando pagina %d por pagina %d en cache", viejaPagina, nuevaPagina))
 }
-
-// func AlgoritmoClockModificado(pid int, paginaNueva int, nuevaEntrada *globals.EntradaCache) error {
-// 	cantidadEntradas := len(globals.OrdenCache)
-
-// 	for {
-// 		for paso := 1; paso <= 2; paso++ {
-// 			for i := 0; i < cantidadEntradas; i++ {
-// 				idx := globals.PunteroClock
-// 				paginaVieja := globals.OrdenCache[idx]
-// 				entrada := globals.Cache[paginaVieja]
-
-// 				Logger.Debug(fmt.Sprintf("Clock Check - idx=%d - Pagina=%d - Uso=%v - Modificado=%v", idx, paginaVieja, entrada.Uso, entrada.Modificado))
-
-// 				if paso == 1 && !entrada.Uso && !entrada.Modificado {
-// 					// Caso 0 0: reemplazar directamente
-// 					ReemplazarPagina(idx, paginaVieja, paginaNueva, nuevaEntrada)
-// 					globals.PunteroClock = (globals.PunteroClock + 1) % cantidadEntradas
-// 					return nil
-// 				}
-
-// 				if paso == 2 {
-// 					if !entrada.Uso && entrada.Modificado {
-// 						// Caso 0 1: escribir a memoria y reemplazar
-// 						marco, _, err := TraducirDireccion(pid, paginaVieja, 0)
-// 						if err != nil {
-// 							return fmt.Errorf("error traduciendo direccion: %w", err)
-// 						}
-// 						err = EscribirPaginaCompleta(pid, marco, 0, entrada.Contenido)
-// 						if err != nil {
-// 							return fmt.Errorf("error escribiendo pagina modificada a memoria: %w", err)
-// 						}
-// 						ReemplazarPagina(idx, paginaVieja, paginaNueva, nuevaEntrada)
-// 						Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Pagina: %d - Frame: %d", pid, paginaVieja, marco))
-// 						globals.PunteroClock = (globals.PunteroClock + 1) % cantidadEntradas
-// 						return nil
-// 					}
-
-// 					if entrada.Uso {
-// 						// Caso 1 x: solo limpiar uso
-// 						entrada.Uso = false
-// 					}
-// 				}
-
-// 				// Avanzar puntero en cada chequeo
-// 				globals.PunteroClock = (globals.PunteroClock + 1) % cantidadEntradas
-// 			}
-// 		}
-// 		Logger.Debug(fmt.Sprintf("PID: %d - Clock Modificado - Ninguna víctima encontrada. Reintentando desde puntero: %d", pid, globals.PunteroClock))
-// 	}
-// }
-
-
 
 func LimpiarCache() {
 	globals.CacheMutex.Lock()
 	globals.Cache = make(map[int]*globals.EntradaCache)
 	globals.CacheMutex.Unlock()
+	globals.OrdenCache = []int{}
+	globals.PunteroClock = 0
 }
 
 func GuardarPaginasDeCacheEnMemoria(pid int) error {
