@@ -1275,11 +1275,12 @@ func AvanzarPunteroClock(puntero int) int {
 }
 
 func ReemplazarPagina(idx int, viejaPagina int, nuevaPagina int, nuevaEntrada *globals.EntradaCache) {
+	globals.CacheMutex.Lock()
 	delete(globals.Cache, viejaPagina)
 	globals.OrdenCache[idx] = nuevaPagina
 	globals.Cache[nuevaPagina] = nuevaEntrada
 	globals.PunteroClock = (idx + 1) % len(globals.OrdenCache)
-
+	globals.CacheMutex.Unlock()
 	Logger.Error(fmt.Sprintf("Reemplazando pagina %d por pagina %d en cache", viejaPagina, nuevaPagina))
 }
 
@@ -1287,6 +1288,7 @@ func LimpiarCache() {
 	globals.CacheMutex.Lock()
 	globals.Cache = make(map[int]*globals.EntradaCache)
 	globals.CacheMutex.Unlock()
+
 	globals.OrdenCache = []int{}
 	globals.PunteroClock = 0
 }
