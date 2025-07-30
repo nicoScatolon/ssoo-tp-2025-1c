@@ -67,7 +67,8 @@ func InicializarProceso(w http.ResponseWriter, r *http.Request) {
 
 	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
 
-	Logger.Info(fmt.Sprintf("## PID: %d - Proceso Creado - Tamanio: %d", info.Pcb.Pid, info.Tamanio))
+	Logger.Info(fmt.Sprintf("## PID: <%d> - Proceso Creado - Tamanio: <%d>", info.Pcb.Pid, info.Tamanio))
+
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
 }
@@ -131,8 +132,6 @@ func ObtenerContenidoMarco(n int) ([]byte, error) {
 	inicio := n * globals.ClientConfig.PageSize
 	fin := inicio + globals.ClientConfig.PageSize
 
-	Logger.Info(fmt.Sprintf("## PID: <PID> - Lectura - Dir. Fisica: %d - Tamanio: %d", n*globals.ClientConfig.PageSize, globals.ClientConfig.PageSize))
-
 	return globals.MemoriaFisica[inicio:fin], nil
 }
 
@@ -153,7 +152,6 @@ func EscribirMarcoCompleto(marco int, pid int, contenido []byte) error {
 
 	copy(globals.MemoriaFisica[inicio:fin], contenido)
 
-	Logger.Info(fmt.Sprintf("## PID: %d - Escritura - Dir. Fisica: %d - Tamanio: %d", pid, marco*globals.ClientConfig.PageSize, globals.ClientConfig.PageSize))
 	return nil
 }
 
@@ -462,7 +460,8 @@ func LeerDireccionFisica(w http.ResponseWriter, r *http.Request) {
 
 	EnviarRespuestaLectura(w, peticion.Pid, peticion.Marco, peticion.Offset, byteLeido)
 
-	Logger.Debug(fmt.Sprintf("## PID: %d - Lectura - Dir. Fisica: %d - Offset: %d - Byte: %d", peticion.Pid, peticion.Marco*globals.ClientConfig.PageSize, peticion.Offset, byteLeido))
+	Logger.Debug(fmt.Sprintf("## PID: <%d> - Lectura - Dir. Fisica: %d - Offset: %d - Byte: %d", peticion.Pid, peticion.Marco*globals.ClientConfig.PageSize, peticion.Offset, byteLeido))
+	Logger.Info(fmt.Sprintf("## PID: <%d> - <Lectura> - Dir. Fisica: %d%d - Tamanio: %d", peticion.Pid, peticion.Marco, peticion.Offset, globals.ClientConfig.PageSize))
 }
 
 func BuscarByteEnMarco(contenidoMarco []byte, offset int) (byte, error) {
@@ -473,7 +472,6 @@ func BuscarByteEnMarco(contenidoMarco []byte, offset int) (byte, error) {
 		return 0, fmt.Errorf("offset fuera de rango: %d", offset)
 	}
 	byteLeido := contenidoMarco[offset]
-	Logger.Info(fmt.Sprintf("## PID: <PID> - Lectura - Dir. Fisica: %d - Offset: %d - Byte: %d", offset, offset, byteLeido))
 	return byteLeido, nil
 }
 
@@ -539,6 +537,7 @@ func EscribirDireccionFisica(w http.ResponseWriter, r *http.Request) {
 	globals.MutexMetricasPorProceso.Unlock()
 
 	Logger.Debug(fmt.Sprintf("## PID: %d - Escritura - Dir. Fisica: %d - Offset: %d - Byte: %s", peticion.Pid, peticion.Marco*globals.ClientConfig.PageSize, peticion.Offset, string(peticion.Byte)))
+	Logger.Info(fmt.Sprintf("## PID: <%d> - <Escritura> - Dir. Fisica: %d%d - Tamanio: %d", peticion.Pid, peticion.Marco, peticion.Offset, globals.ClientConfig.PageSize))
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -587,7 +586,9 @@ func LeerPagina(w http.ResponseWriter, r *http.Request) {
 	globals.MetricasPorProceso[peticion.Pid].Lecturas++
 	globals.MutexMetricasPorProceso.Unlock()
 
-	Logger.Debug(fmt.Sprintf("## PID: %d - Lectura de pagina - Marco: %d - Tamanio: %d", peticion.Pid, peticion.Marco, len(marcoContenido)))
+	Logger.Debug(fmt.Sprintf("## PID: %d - Lectura de pagina - Marco: %d - Contenido: %s", peticion.Pid, peticion.Marco, marcoContenido))
+	Logger.Info(fmt.Sprintf("## PID: <%d> - <Lectura> - Dir. Fisica: %d%d - Tamanio: %d", peticion.Pid, peticion.Marco, peticion.Offset, globals.ClientConfig.PageSize))
+
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Write(marcoContenido)
 }
@@ -622,6 +623,8 @@ func EscribirPagina(w http.ResponseWriter, r *http.Request) {
 	globals.MutexMetricasPorProceso.Unlock()
 
 	Logger.Debug(fmt.Sprintf("## PID: %d - Escritura de pagina - Marco: %d - Tamanio: %d", peticion.Pid, peticion.Marco, len(peticion.Contenido)))
+	Logger.Info(fmt.Sprintf("## PID: <%d> - <Escritura> - Dir. Fisica: %d%d - Tamanio: %d", peticion.Pid, peticion.Marco, peticion.Offset, globals.ClientConfig.PageSize))
+
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -656,7 +659,7 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Luego liberar la memoria
-	_, err = LiberarMemoriaFisica(pid)
+	marcosLiberados, err := LiberarMemoriaFisica(pid)
 	if err != nil {
 		Logger.Error(fmt.Sprintf("error al liberar memoria del proceso PID %d: %s", pid, err))
 		http.Error(w, "error al liberar memoria", http.StatusInternalServerError)
@@ -669,7 +672,7 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	globals.MetricasPorProceso[pid].BajadasSwap++
 	globals.MutexMetricasPorProceso.Unlock()
 
-	Logger.Info(fmt.Sprintf("Proceso PID %d suspendido correctamente", pid))
+	Logger.Info(fmt.Sprintf("## PID <%d> - Proceso Suspendido - Tamanio Liberado: %d", pid, (marcosLiberados * globals.ClientConfig.PageSize)))
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -721,7 +724,8 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	}
 	Logger.Debug("Log antes de que cargue el proceso desde swap")
 	// Cargar el proceso desde SWAP
-	if err := CargarProcesoDesdeSwap(pid); err != nil {
+	marcosAsignados, err := CargarProcesoDesdeSwap(pid)
+	if err != nil {
 		Logger.Error(fmt.Sprintf("error al cargar el proceso PID %d desde SWAP", pid))
 		http.Error(w, "error al cargar desde SWAP", http.StatusInternalServerError)
 		return
@@ -733,7 +737,8 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	globals.MetricasPorProceso[pid].SubidasMemoria++
 	globals.MutexMetricasPorProceso.Unlock()
 
-	Logger.Info(fmt.Sprintf("Proceso PID %d des-suspendido correctamente", pid))
+	Logger.Info(fmt.Sprintf("## PID <%d> - Proceso Des-suspendido - Tamanio asignado: %d", pid, (marcosAsignados * globals.ClientConfig.PageSize)))
+
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -881,7 +886,7 @@ func LeerInstruccionesProceso(info globals.InfoInstruccionesProceso) error {
 	globals.MutexInstruccionesPorProceso.Unlock()
 
 	//log de proceso creado
-	Logger.Info(fmt.Sprintf("Archivo cargado: PID %d, %d instrucciones", info.Pcb.Pid, len(instrucciones)))
+	Logger.Debug(fmt.Sprintf("Archivo cargado: PID %d, %d instrucciones", info.Pcb.Pid, len(instrucciones)))
 	return nil
 }
 
@@ -927,7 +932,7 @@ func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request) {
 	globals.MetricasPorProceso[peticion.Pid].Instrucciones++
 	globals.MutexMetricasPorProceso.Unlock()
 
-	Logger.Info(fmt.Sprintf("## PID: %d - Obtener instruccion: %d - Instruccion: %s", peticion.Pid, peticion.NroInstruccion, instruccion))
+	Logger.Info(fmt.Sprintf("## PID: <%d> - Obtener instruccion: <%d> - Instruccion: <%s>", peticion.Pid, peticion.NroInstruccion, instruccion))
 }
 
 //========== Memoria SWAP ============================
@@ -1027,7 +1032,7 @@ func CargarMapaDeSwap(pid int) (globals.InfoProcesoSWAP, error) {
 }
 
 // Cargar desde SWAP un proceso suspendido
-func CargarProcesoDesdeSwap(pid int) error {
+func CargarProcesoDesdeSwap(pid int) (int, error) {
 	globals.MutexArchivoSwap.Lock()
 	defer globals.MutexArchivoSwap.Unlock()
 
@@ -1035,24 +1040,24 @@ func CargarProcesoDesdeSwap(pid int) error {
 
 	file, err := os.OpenFile(path, os.O_RDWR, 0666)
 	if err != nil {
-		return fmt.Errorf("error al abrir archivo SWAP: %s", err)
+		return 0, fmt.Errorf("error al abrir archivo SWAP: %s", err)
 	}
 	defer file.Close()
 	Logger.Debug("Se abrio el archivo SWAP")
 
 	mapaSwap, err := CargarMapaDeSwap(pid)
 	if err != nil {
-		return fmt.Errorf("error al cargar mapa de SWAP para PID %d: %s", pid, err)
+		return 0, fmt.Errorf("error al cargar mapa de SWAP para PID %d: %s", pid, err)
 	}
 	Logger.Debug(("Se cargo el mapa interno de SWAP"))
 	if _, err := file.Seek(int64(mapaSwap.Base), io.SeekStart); err != nil {
-		return fmt.Errorf("error al posicionarse en SWAP: %s", err)
+		return 0, fmt.Errorf("error al posicionarse en SWAP: %s", err)
 	}
 	Logger.Debug("Se posicio en la posicion requerida")
 
 	datosProceso, err := LeerProcesoDesdeSWAP(file, mapaSwap.Base, mapaSwap.Limite)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	Logger.Debug("Se leyó correctamente el archivo SWAP")
 
@@ -1061,7 +1066,7 @@ func CargarProcesoDesdeSwap(pid int) error {
 	for i := 0; i < len(mapaSwap.Orden); i++ {
 		marco, err := ReservarYDevolverMarcoLibre()
 		if err != nil {
-			return fmt.Errorf("error al reservar marco para el proceso PID %d: %s", pid, err)
+			return 0, fmt.Errorf("error al reservar marco para el proceso PID %d: %s", pid, err)
 		}
 		Logger.Debug(fmt.Sprintf("Marco %d reservado para PID %d", marco, pid))
 		marcos = append(marcos, marco)
@@ -1072,13 +1077,13 @@ func CargarProcesoDesdeSwap(pid int) error {
 	Logger.Debug(fmt.Sprintf("Los datos obtenidos fueron: %s", string(datosProceso)))
 
 	if err := RecorrerYEscribirMarcosOrdenados(pid, marcos, datosProceso, mapaSwap.Orden); err != nil {
-		return err
+		return 0, err
 	}
 
 	for _, marco := range marcos {
 		contenidoGuardado, err := ObtenerContenidoMarco(marco)
 		if err != nil {
-			return fmt.Errorf("error al obtener contenido del marco %d: %s", marco, err)
+			return 0, fmt.Errorf("error al obtener contenido del marco %d: %s", marco, err)
 		}
 		Logger.Debug(fmt.Sprintf("Marco %d con contenido %v", marco, contenidoGuardado))
 	}
@@ -1088,7 +1093,7 @@ func CargarProcesoDesdeSwap(pid int) error {
 	LiberarMemoriaSwap(pid)
 
 	Logger.Debug(fmt.Sprintf("Proceso PID %d cargado desde SWAP (fue eliminado del archivo)", pid))
-	return nil
+	return len(marcos), nil
 }
 
 func LeerProcesoDesdeSWAP(file *os.File, base int64, limite int64) ([]byte, error) {
@@ -1247,7 +1252,7 @@ func MemoryDump(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("no se encontro el proceso con PID %d", pid), http.StatusNotFound)
 		return
 	}
-	Logger.Info(fmt.Sprintf("## PID: %d - Memory Dump solicitado", pid))
+	Logger.Info(fmt.Sprintf("## PID: <%d> - Memory Dump solicitado", pid))
 
 	err := GenerarArchivoMemoryDump(pid)
 	if err != nil {

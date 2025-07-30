@@ -87,11 +87,11 @@ func SolicitudEjecucionHandler(w http.ResponseWriter, r *http.Request) {
 	globals.HaySolicitudActiva = true
 	globals.MutexSolicitud.Unlock()
 
-	Logger.Info(fmt.Sprintf("PID %d - Inicio de IO - Tiempo: %d", solicitud.PID, solicitud.Tiempo))
+	Logger.Info(fmt.Sprintf("## PID:  <%d> - Inicio de IO - Tiempo: <%d>", solicitud.PID, solicitud.Tiempo))
 
 	select {
 	case <-time.After(time.Duration(solicitud.Tiempo) * time.Millisecond):
-		Logger.Info(fmt.Sprintf("PID %d - Fin de IO", solicitud.PID))
+		Logger.Info(fmt.Sprintf("## PID: <%d> - Fin de IO", solicitud.PID))
 		if err := NotificarFinIO(true); err != nil {
 			Logger.Error("Error notificando fin de IO al Kernel", "error", err)
 		}

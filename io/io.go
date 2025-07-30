@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -41,11 +42,9 @@ func main() {
 		}
 		globals.ClientConfig.PortIO = puerto
 	} else {
-		log.Println("Advertencia: No se envio segundo parametro, se usara el puerto por defecto.")
 		puerto = globals.ClientConfig.PortIO
+		log.Println(fmt.Sprintf("Advertencia: No se envio segundo parametro, se usara el puerto por defecto: %d.", puerto))
 	}
-
-	//utils.RealizarHandshakeInicial()
 
 	// Registrar la funcion para manejar la ruta "/solicitar-io"
 	http.HandleFunc("/solicitar-io", utils.SolicitudEjecucionHandler)

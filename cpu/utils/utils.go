@@ -23,7 +23,6 @@ func LevantarServidorHTTP(puerto int, mux *http.ServeMux) {
 	if err := http.ListenAndServe(":"+strconv.Itoa(puerto), mux); err != nil {
 		Logger.Error("Error al iniciar servidor HTTP:", "error", err.Error())
 	}
-
 }
 
 func IniciarConfiguracionCPU(identificadorCPU string) {
@@ -33,9 +32,9 @@ func IniciarConfiguracionCPU(identificadorCPU string) {
 	configFile, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			fmt.Printf("Archivo de configuración no encontrado: %s\n", path)
+			fmt.Printf("Archivo de configuracion no encontrado: %s\n", path)
 		} else {
-			fmt.Printf("Error al abrir archivo de configuración: %v\n", err)
+			fmt.Printf("Error al abrir archivo de configuracion: %v\n", err)
 		}
 		panic(err)
 	}
@@ -263,20 +262,21 @@ func HandleContinuar(w http.ResponseWriter, r *http.Request) {
 func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 	globals.ContextoActualPIDMutex.Lock()
 	globals.ContextoActualPID = ctx.PID
-	globals.ContextoActualPIDMutex.Unlock()
+	defer globals.ContextoActualPIDMutex.Unlock()
 
 	Logger.Debug(fmt.Sprintf("Proceso Actual <%d>", globals.ContextoActualPID))
 
-	// globals.TERMINADOMutex.Lock()
-	// globals.TERMINADO = false
-	// globals.TERMINADOMutex.Unlock()
+	globals.TERMINADOMutex.Lock()
+	globals.TERMINADO = false
+	globals.TERMINADOMutex.Unlock()
 
 	for {
 		globals.TERMINADOMutex.Lock()
+		Logger.Debug(fmt.Sprintf("Valor de la varible TERMINADO%t", globals.TERMINADO))
 		if globals.TERMINADO {
-			globals.TERMINADO = false
+			// globals.TERMINADO = false
 			globals.TERMINADOMutex.Unlock()
-			Logger.Debug(fmt.Sprintf("Ejecutando proceso exit %d", ctx.PID))
+			Logger.Debug(fmt.Sprintf("PID <%d> finalizando", ctx.PID))
 			return
 		}
 		globals.TERMINADOMutex.Unlock()
@@ -288,20 +288,19 @@ func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 			Logger.Error("Error al obtener instruccion", "error", err)
 			panic(err)
 		}
-
 		EjecutarInstruccion(instr, ctx)
 
-		Logger.Debug("Despues de ejecutar instruccion")
-
 		if VerificarInterrupcion(ctx.PID) {
-			GuardarPaginasDeCacheEnMemoria(ctx.PID)
+			// GuardarPaginasDeCacheEnMemoria(ctx.PID)
 			LimpiarTLB()
 			LimpiarCache()
 			Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
 			NotificarInterruptAlKernel(*ctx, instr, "Replanificacion")
 			return
 		}
+
 	}
+
 }
 
 // Fetch
@@ -322,7 +321,7 @@ func ObtenerInstruccion(ctx globals.ContextoEjecucion) ([]string, error) {
 		Instruccion string `json:"instruccion"`
 	}
 	json.NewDecoder(resp.Body).Decode(&respuesta)
-	Logger.Info(fmt.Sprintf("## PID: %d - FETCH - Program Counter: %d", ctx.PID, ctx.PC))
+	Logger.Info(fmt.Sprintf("## PID: <%d> - FETCH - Program Counter: <%d>", ctx.PID, ctx.PC))
 	Logger.Debug("Instruccion obtenida", "instruccion", respuesta)
 
 	return strings.Fields(respuesta.Instruccion), nil
@@ -340,9 +339,9 @@ func EjecutarInstruccion(instr []string, ctx *globals.ContextoEjecucion) {
 	decode := DecodificarInstruccion(instr[0])
 
 	if len(instr) > 1 {
-		Logger.Info(fmt.Sprintf("## PID: %d - Ejecutando: %s - %s", ctx.PID, instr[0], strings.Join(instr[1:], " ")))
+		Logger.Info(fmt.Sprintf("## PID: <%d> - Ejecutando: <%s> - <%s>", ctx.PID, instr[0], strings.Join(instr[1:], " ")))
 	} else {
-		Logger.Info(fmt.Sprintf("## PID: %d - Ejecutando: %s", ctx.PID, instr[0]))
+		Logger.Info(fmt.Sprintf("## PID: <%d> - Ejecutando: <%s>", ctx.PID, instr[0]))
 	}
 
 	switch decode {
@@ -470,7 +469,7 @@ func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int,
 			contenido = append(contenido, byteDeContenido)
 		}
 	}
-	Logger.Info(fmt.Sprintf("PID: %d - Accion: LEER - Direccion Fisica: %d%d - Valor: %s", ctx.PID, marco, tamanio, contenido))
+	Logger.Info(fmt.Sprintf("PID: <%d> - Accion: <LEER> - Direccion Fisica: <%d%d> - Valor: <%s>", ctx.PID, marco, tamanio, contenido))
 
 	Logger.Debug(fmt.Sprintf("PID %d: Resultado de READ: %s", ctx.PID, string(contenido)))
 }
@@ -503,7 +502,7 @@ func InstruccionWRITE(instr []string, ctx *globals.ContextoEjecucion, pagina int
 			offset++
 		}
 	}
-	Logger.Info(fmt.Sprintf("PID: %d - Accion: ESCRIBIR - Direccion Fisica: %d%d - Valor: %s", ctx.PID, marco, offset, instr[2]))
+	Logger.Info(fmt.Sprintf("PID: <%d> - Accion: <ESCRIBIR> - Direccion Fisica: <%d%d> - Valor: <%s>", ctx.PID, marco, offset, instr[2]))
 }
 
 // Decode
@@ -689,10 +688,11 @@ func EnviarSyscallNoBloqueante(ctx *globals.ContextoEjecucion, instr []string) e
 		Logger.Error("Error enviando syscall al Kernel", "error", err)
 		return fmt.Errorf("error al enviar syscall al kernel: %w", err)
 	}
-	defer resp.Body.Close()
 	globals.TERMINADOMutex.Lock()
 	globals.TERMINADO = true
 	globals.TERMINADOMutex.Unlock()
+
+	defer resp.Body.Close()
 	return nil
 }
 func TraducirMotivoSyscall(tipo string) string {
@@ -753,13 +753,13 @@ func TraducirDireccion(pid int, numeroPagina int, desplazamiento int) (int, int,
 		if nil != globals.TLB[numeroPagina] {
 			globals.TLB[numeroPagina].Timestamp = time.Now()
 			globals.TLBMutex.Unlock()
-			Logger.Info(fmt.Sprintf("PID: %d - TLB HIT - Pagina: %d", pid, numeroPagina))
+			Logger.Info(fmt.Sprintf("PID: <%d> - TLB HIT - Pagina: <%d>", pid, numeroPagina))
 			Logger.Debug(fmt.Sprintf("TLB HIT - Pagina: %d - Marco: %d - Desplazamiento: %d", numeroPagina, globals.TLB[numeroPagina].Marco, desplazamiento))
 			return globals.TLB[numeroPagina].Marco, desplazamiento, nil
 		}
 		globals.TLBMutex.Unlock()
 
-		Logger.Info(fmt.Sprintf("PID: %d - TLB MISS - Pagina: %d", pid, numeroPagina))
+		Logger.Info(fmt.Sprintf("PID: <%d> - TLB MISS - Pagina: <%d>", pid, numeroPagina))
 
 	}
 
@@ -774,7 +774,7 @@ func TraducirDireccion(pid int, numeroPagina int, desplazamiento int) (int, int,
 		return -1, desplazamiento, err
 	}
 
-	Logger.Info(fmt.Sprintf("PID: %d - OBTENER MARCO - Pagina: %d - Marco: %d", pid, numeroPagina, marco))
+	Logger.Info(fmt.Sprintf("PID: <%d> - OBTENER MARCO - Pagina: <%d> - Marco: <%d>", pid, numeroPagina, marco))
 
 	if globals.ConfigCPU.TLBEntries > 0 {
 		AgregarATLB(pid, numeroPagina, marco)
@@ -1073,14 +1073,14 @@ func LeerPaginaEnCache(pid int, pagina int, base int, offset int) ([]byte, bool)
 
 	if nil != globals.Cache[pagina] {
 		globals.Cache[pagina].Uso = true
-		Logger.Info(fmt.Sprintf("PID: %d - Cache Hit - Pagina: %d", pid, pagina))
+		Logger.Info(fmt.Sprintf("PID: <%d> - Cache Hit - Pagina: <%d>", pid, pagina))
 
 		time.Sleep(time.Duration(globals.ConfigCPU.CacheDelay) * time.Millisecond) // Simular latencia de cache
 		fragmento := globals.Cache[pagina].Contenido[base : base+offset+1]
 		Logger.Debug(fmt.Sprintf("Pagina: %d - Offset: %d - Contenido de la lectura %s", pagina, offset, fragmento))
 		return fragmento, true
 	} else {
-		Logger.Info(fmt.Sprintf("PID: %d - Cache Miss - Pagina: %d", pid, pagina))
+		Logger.Info(fmt.Sprintf("PID: <%d> - Cache Miss - Pagina: <%d>", pid, pagina))
 	}
 	return nil, false
 }
@@ -1145,7 +1145,7 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool, offse
 
 	time.Sleep(time.Duration(globals.ConfigCPU.CacheDelay) * time.Millisecond)
 
-	Logger.Info(fmt.Sprintf("PID: %d - Cache Add - Pagina: %d", pid, pagina))
+	Logger.Info(fmt.Sprintf("PID: <%d> - Cache Add - Pagina: <%d>", pid, pagina))
 
 	return nil
 }
@@ -1204,7 +1204,7 @@ func AlgoritmoClock(pid int, paginaNueva int, nuevaEntrada *globals.EntradaCache
 				if err != nil {
 					return fmt.Errorf("error escribiendo pagina modificada a memoria: %w", err)
 				}
-				Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Pagina: %d - Frame: %d", pid, paginaVieja, marco))
+				Logger.Info(fmt.Sprintf("PID: <%d> - Memory Update - Pagina: <%d> - Frame: <%d>", pid, paginaVieja, marco))
 			}
 			// Reemplazar la pagina
 			ReemplazarPagina(idx, paginaVieja, paginaNueva, nuevaEntrada)
@@ -1252,7 +1252,7 @@ func AlgoritmoClockModificado(pid int, paginaNueva int, nuevaEntrada *globals.En
 					return fmt.Errorf("error escribiendo pagina modificada a memoria: %w", err)
 				}
 				Logger.Debug(fmt.Sprintf("Se encontro una pagina 0 1, reemplazando pagina %d por pagina %d y cargando en memoria", numPagina, paginaNueva))
-				Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Pagina: %d - Frame: %d", pid, numPagina, marco))
+				Logger.Info(fmt.Sprintf("PID: <%d> - Memory Update - Pagina: <%d> - Frame: <%d>", pid, numPagina, marco))
 
 				ReemplazarPagina(puntero, numPagina, paginaNueva, nuevaEntrada)
 				AvanzarPunteroClock(puntero)
@@ -1311,7 +1311,7 @@ func GuardarPaginasDeCacheEnMemoria(pid int) error {
 				Logger.Error("Error escribiendo pagina modificada a memoria al guardar paginas de cache", "error", err)
 				return fmt.Errorf("error escribiendo pagina modificada a memoria al guardar paginas de cache: %w", err)
 			}
-			Logger.Info(fmt.Sprintf("PID: %d - Memory Update - Pagina: %d - Frame: %d", pid, pagina, marco))
+			Logger.Info(fmt.Sprintf("PID: <%d< - Memory Update - Pagina: <%d< - Frame: <%d>", pid, pagina, marco))
 		}
 	}
 
