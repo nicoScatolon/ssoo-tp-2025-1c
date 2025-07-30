@@ -31,6 +31,7 @@ type SolicitudIO struct {
 type RespuestaIO struct {
 	PID      int    `json:"pid"`
 	Nombre   string `json:"nombre"`
+	Puerto   int    `json:"puerto"`
 	Finalizo bool   `json:"finalizo"`
 }
 

@@ -92,9 +92,12 @@ func SolicitudEjecucionHandler(w http.ResponseWriter, r *http.Request) {
 	select {
 	case <-time.After(time.Duration(solicitud.Tiempo) * time.Millisecond):
 		Logger.Info(fmt.Sprintf("## PID: <%d> - Fin de IO", solicitud.PID))
-		if err := NotificarFinIO(true); err != nil {
+		if err := NotificarFinIO(globals.SolicitudGuardada.PID, true); err != nil {
 			Logger.Error("Error notificando fin de IO al Kernel", "error", err)
 		}
+		globals.MutexSolicitud.Lock()
+		globals.SolicitudGuardada.PID = -1
+		globals.MutexSolicitud.Unlock()
 	case <-globals.CtxGlobal.Done():
 		Logger.Warn(fmt.Sprintf("PID %d - IO interrumpido por senial de cierre", solicitud.PID))
 		// No se notifica al kernel aqui, porque ya lo hace EscucharFinalizacionControlada
@@ -114,13 +117,18 @@ func EscucharFinalizacionControlada(cancel context.CancelFunc) {
 	globals.MutexSolicitud.Lock()
 	if !globals.HaySolicitudActiva {
 		globals.MutexSolicitud.Unlock()
-		Logger.Debug("No hay solicitud activa, finalizando sin notificar al Kernel")
+		Logger.Debug("No hay solicitud activa, se enviara un aviso a kernel y luego se terminara")
+		err := NotificarFinIO(-1, false)
+		if err != nil {
+			Logger.Error("Error notificando fin de IO", "error", err)
+		}
+		Logger.Debug(fmt.Sprintf("Notificando al Kernel que no había solicitud activa (PID = %d, Finalizo = %t)", (-1), false))
 		cancel()
 		return
 	}
 	globals.MutexSolicitud.Unlock()
 
-	if err := NotificarFinIO(false); err != nil {
+	if err := NotificarFinIO(globals.SolicitudGuardada.PID, false); err != nil {
 		Logger.Error("Error notificando fin de IO", "error", err)
 	}
 	Logger.Debug("Finalizando IO de forma controlada")
@@ -128,15 +136,16 @@ func EscucharFinalizacionControlada(cancel context.CancelFunc) {
 	cancel()
 }
 
-func NotificarFinIO(finalizo bool) error {
+func NotificarFinIO(pid int, finalizo bool) error {
 
 	globals.MutexSolicitud.Lock()
 	defer globals.MutexSolicitud.Unlock()
 
 	mensaje := globals.RespuestaIO{
-		PID:      globals.SolicitudGuardada.PID,
+		PID:      pid,
 		Nombre:   globals.NombreIO,
 		Finalizo: finalizo, // true si finalizó, false si no finalizó
+		Puerto:   globals.ClientConfig.PortIO,
 	}
 
 	body, err := json.Marshal(mensaje)
