@@ -221,7 +221,7 @@ func InicializarLargoPlazo() {
 	ProcesoInicial()
 	go func() {
 		fmt.Print("Presione Enter\n") // No tenemos que loggear esto, sino que lo muestre por consola
-		bufio.NewReader(os.Stdin).ReadBytes('\n')
+		bufio.NewReader(os.Stdin).ReadBytes(' ')
 		IniciarLargoPlazoChan <- struct{}{}
 		Logger.Debug("Mensaje enviado (chan) para inicializar plan. largo plazo")
 	}()
