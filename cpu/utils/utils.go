@@ -212,20 +212,13 @@ func HandleInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	globals.InterrupcionesMutex.Lock()
-	canal, existe := globals.Interrupciones[datos.PID]
-	if !existe {
-		canal = make(chan struct{}, 1)
-		globals.Interrupciones[datos.PID] = canal
-	}
-	// enviar interrupcion
-	select {
-	case canal <- struct{}{}:
-		Logger.Debug("Señal de interrupcion enviada", "pid", datos.PID)
-	default:
-		// Si ya habia una interrupcion pendiente, no hacemos nada
-	}
-	globals.InterrupcionesMutex.Unlock()
+	globals.TERMINADOMutex.Lock()
+	globals.TERMINADO = true
+	globals.TERMINADOMutex.Unlock()
+
+	globals.INTERRUPCIONMutex.Lock()
+	globals.INTERRUPCION = true
+	globals.INTERRUPCIONMutex.Unlock()
 
 	Logger.Info("## Llega interrupcion al puerto Interrupt")
 
@@ -270,6 +263,10 @@ func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 	globals.TERMINADO = false
 	globals.TERMINADOMutex.Unlock()
 
+	globals.INTERRUPCIONMutex.Lock()
+	globals.INTERRUPCION = false
+	globals.INTERRUPCIONMutex.Unlock()
+
 	for {
 		globals.TERMINADOMutex.Lock()
 		Logger.Debug(fmt.Sprintf("Valor de la varible TERMINADO%t", globals.TERMINADO))
@@ -288,15 +285,16 @@ func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 			Logger.Error("Error al obtener instruccion", "error", err)
 			panic(err)
 		}
+
 		EjecutarInstruccion(instr, ctx)
 
-		if VerificarInterrupcion(ctx.PID) {
+		// CheckInterrupt
+		if globals.INTERRUPCION {
 			// GuardarPaginasDeCacheEnMemoria(ctx.PID)
 			LimpiarTLB()
 			LimpiarCache()
 			Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
 			NotificarInterruptAlKernel(*ctx, instr, "Replanificacion")
-			return
 		}
 
 	}
@@ -527,25 +525,6 @@ func DecodificarInstruccion(instr string) string {
 	}
 }
 
-// CheckInterrupt
-func VerificarInterrupcion(pid int) bool {
-	globals.InterrupcionesMutex.Lock()
-	canal, ok := globals.Interrupciones[pid]
-	globals.InterrupcionesMutex.Unlock()
-
-	if !ok {
-		return false
-	}
-
-	select {
-	case <-canal:
-		Logger.Debug("Interrupcion recibida", "pid", pid)
-		return true
-	default:
-		return false
-	}
-}
-
 // Esta es para EXIT y INIT_PROC
 func EnviarSyscallBloqueante(ctx *globals.ContextoEjecucion, instr []string) error {
 	motivoFinal := TraducirMotivoSyscall(instr[0])
@@ -695,6 +674,7 @@ func EnviarSyscallNoBloqueante(ctx *globals.ContextoEjecucion, instr []string) e
 	defer resp.Body.Close()
 	return nil
 }
+
 func TraducirMotivoSyscall(tipo string) string {
 	switch tipo {
 	case "EXIT":

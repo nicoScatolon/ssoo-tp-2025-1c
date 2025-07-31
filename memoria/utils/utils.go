@@ -100,6 +100,9 @@ func InicializarProcesoEnMemoria(info globals.InfoInstruccionesProceso) error {
 		globals.TablasDeMemoria[info.Pcb.Pid].MarcosAsignados[marco] = false //marcos libre, pero asignados al proceso
 	}
 
+	marcosLibres := ContarMarcosLibres()
+	Logger.Error(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
+
 	return nil
 }
 
@@ -673,6 +676,10 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	globals.MutexMetricasPorProceso.Unlock()
 
 	Logger.Info(fmt.Sprintf("## PID <%d> - Proceso Suspendido - Tamanio Liberado: %d", pid, (marcosLiberados * globals.ClientConfig.PageSize)))
+
+	marcosLibres := ContarMarcosLibres()
+	Logger.Error(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
+
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -680,6 +687,7 @@ func LiberarMemoriaFisica(pid int) (int, error) {
 	marcosOrdenados, err := ObtenerMarcosDeProceso(pid)
 
 	if marcosOrdenados == nil {
+		Logger.Warn("Se intento liberar memoria fisica pero no había nada para liberar")
 		return 0, nil
 	}
 
@@ -698,6 +706,8 @@ func LiberarMemoriaFisica(pid int) (int, error) {
 	}
 
 	Logger.Debug(fmt.Sprintf("memoria liberada para el proceso PID %d", pid))
+
+	Logger.Warn(fmt.Sprintf("Memoria liberada: %d", len(marcosOrdenados)*globals.ClientConfig.PageSize))
 
 	return len(marcosOrdenados), nil
 }
@@ -726,7 +736,7 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	// Cargar el proceso desde SWAP
 	marcosAsignados, err := CargarProcesoDesdeSwap(pid)
 	if err != nil {
-		Logger.Error(fmt.Sprintf("error al cargar el proceso PID %d desde SWAP", pid))
+		Logger.Error(fmt.Sprintf("error al cargar el proceso PID %d desde SWAP. Error: %s", pid, err))
 		http.Error(w, "error al cargar desde SWAP", http.StatusInternalServerError)
 		return
 	}
@@ -738,6 +748,9 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	globals.MutexMetricasPorProceso.Unlock()
 
 	Logger.Info(fmt.Sprintf("## PID <%d> - Proceso Des-suspendido - Tamanio asignado: %d", pid, (marcosAsignados * globals.ClientConfig.PageSize)))
+
+	marcosLibres := ContarMarcosLibres()
+	Logger.Error(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -794,6 +807,10 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 	MostrarMetricasComoTabla(aviso.Pid, *metricas)
 
 	Logger.Debug(fmt.Sprintf("## Mensaje antes de enviar OK - PID: %d - Proceso Finalizado - Tamanio: %d", aviso.Pid, marcos*globals.ClientConfig.PageSize))
+
+	marcosLibres := ContarMarcosLibres()
+	Logger.Error(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
+
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -1059,7 +1076,7 @@ func CargarProcesoDesdeSwap(pid int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	Logger.Debug("Se leyó correctamente el archivo SWAP")
+	Logger.Debug("Se leyo correctamente el archivo SWAP")
 
 	var marcos []int
 
@@ -1098,8 +1115,8 @@ func CargarProcesoDesdeSwap(pid int) (int, error) {
 
 func LeerProcesoDesdeSWAP(file *os.File, base int64, limite int64) ([]byte, error) {
 	tamano := limite - base
-	if tamano <= 0 {
-		return nil, fmt.Errorf("rango inválido: base=%d, limite=%d", base, limite)
+	if tamano < 0 {
+		return nil, fmt.Errorf("rango invalido: base=%d, limite=%d", base, limite)
 	}
 
 	if _, err := file.Seek(base, io.SeekStart); err != nil {
