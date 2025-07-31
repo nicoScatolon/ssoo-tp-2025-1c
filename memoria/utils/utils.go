@@ -69,14 +69,14 @@ func InicializarProceso(w http.ResponseWriter, r *http.Request) {
 
 	Logger.Info(fmt.Sprintf("## PID: <%d> - Proceso Creado - Tamanio: <%d>", info.Pcb.Pid, info.Tamanio))
 
-	marcos, err := ObtenerTodosLosMarcosAsignados(info.Pcb.Pid)
-	if err != nil {
-		Logger.Error(fmt.Sprintf("Error al obtener marcos de proceso: %s", err))
-		http.Error(w, "Error al obtener marcos de proceso", http.StatusInternalServerError)
-		return
-	}
+	// marcos, err := ObtenerTodosLosMarcosAsignados(info.Pcb.Pid)
+	// if err != nil {
+	// 	Logger.Error(fmt.Sprintf("Error al obtener marcos de proceso: %s", err))
+	// 	http.Error(w, "Error al obtener marcos de proceso", http.StatusInternalServerError)
+	// 	return
+	// }
 
-	Logger.Debug(fmt.Sprintf("## PID: <%d> - Marcos Reservados: %v", info.Pcb.Pid, marcos))
+	// Logger.Debug(fmt.Sprintf("## PID: <%d> - Marcos Reservados: %v", info.Pcb.Pid, marcos))
 
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
@@ -98,28 +98,30 @@ func ObtenerTodosLosMarcosAsignados(pid int) ([]int, error) {
 	return marcos, nil
 }
 
-
-
 // reservar Marcos
 // Crear tabla raiz
 func InicializarProcesoEnMemoria(info globals.InfoInstruccionesProceso) error {
 	globals.MutexTablasDeMemoria.Lock()
 	defer globals.MutexTablasDeMemoria.Unlock()
 
-	//1. Crear estructura vacía
+	//0.Validar si ya existe el proceso en memoria
 	if _, exists := globals.TablasDeMemoria[info.Pcb.Pid]; exists {
+		Logger.Debug("Kernel intento inicializar un proceso ya creado")
 		return fmt.Errorf("proceso con PID %d ya existe en memoria", info.Pcb.Pid)
 	}
-	globals.TablasDeMemoria[info.Pcb.Pid] = &globals.TablaPorProceso{
-		TablaRaiz:       make(globals.TablaNivel),
-		MarcosAsignados: make(map[int]bool),
-	}
 
-	//2. Reservar marcos(ReservarMarcoDeProceso ya se encarga de calcular marcos necesarios y si entra en memoria)
+	//1. Reservar marcos(ReservarMarcoDeProceso ya se encarga de calcular marcos necesarios y si entra en memoria)
 	marcos, err := ReservarMarcosDeProceso(info.Pcb.Pid, info.Tamanio)
 	if err != nil {
 		err := fmt.Errorf("error al reservar marcos para el proceso PID %d: %s", info.Pcb.Pid, err)
+		Logger.Debug("Fallo al reservar marcos")
 		return err
+	}
+
+	//2. Crear estructura vacia
+	globals.TablasDeMemoria[info.Pcb.Pid] = &globals.TablaPorProceso{
+		TablaRaiz:       make(globals.TablaNivel),
+		MarcosAsignados: make(map[int]bool),
 	}
 
 	//3. Guardar listas de marcos asignados en la tabla del proceso
@@ -129,7 +131,7 @@ func InicializarProcesoEnMemoria(info globals.InfoInstruccionesProceso) error {
 	Logger.Debug(fmt.Sprintf("## PID: <%d> - Marcos Reservados: %v", info.Pcb.Pid, globals.TablasDeMemoria[info.Pcb.Pid].MarcosAsignados))
 
 	marcosLibres := ContarMarcosLibres()
-	Logger.Error(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
+	Logger.Warn(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
 
 	return nil
 }
@@ -517,6 +519,7 @@ func EnviarRespuestaLectura(w http.ResponseWriter, pid int, marco int, offset in
 	}
 
 	w.Header().Set("Content-Type", "application/json")
+
 	if err := json.NewEncoder(w).Encode(response); err != nil {
 		Logger.Error(fmt.Sprintf("error al enviar respuesta de lectura: %s", err))
 		http.Error(w, "error al enviar respuesta", http.StatusInternalServerError)
@@ -706,14 +709,14 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	Logger.Info(fmt.Sprintf("## PID <%d> - Proceso Suspendido - Tamanio Liberado: %d", pid, (marcosLiberados * globals.ClientConfig.PageSize)))
 
 	marcosLibres := ContarMarcosLibres()
-	Logger.Error(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
+	Logger.Warn(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
 
 	w.WriteHeader(http.StatusOK)
 }
 
 func LiberarMemoriaFisica(pid int) (int, error) {
 	marcosAsignados, err := ObtenerTodosLosMarcosAsignados(pid)
-	
+
 	if err != nil {
 		Logger.Error(fmt.Sprintf("error al obtener marcos del proceso PID %d: %s", pid, err))
 		return -1, err
@@ -722,14 +725,9 @@ func LiberarMemoriaFisica(pid int) (int, error) {
 	Logger.Warn(fmt.Sprintf("Liberando memoria fisica del proceso PID %d, marcos: %v", pid, marcosAsignados))
 
 	if marcosAsignados == nil {
-		Logger.Warn("Se intento liberar memoria fisica pero no había nada para liberar")
+		Logger.Warn("Se intento liberar memoria fisica pero no habia nada para liberar")
 		return 0, nil
 	}
-
-	if err != nil {
-		return -1, fmt.Errorf("error al obtener marcos del proceso PID %d: %s", pid, err)
-	}
-
 
 	err = LiberarMarcos(marcosAsignados)
 	if err != nil {
@@ -781,7 +779,7 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	Logger.Info(fmt.Sprintf("## PID <%d> - Proceso Des-suspendido - Tamanio asignado: %d", pid, (marcosAsignados * globals.ClientConfig.PageSize)))
 
 	marcosLibres := ContarMarcosLibres()
-	Logger.Error(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
+	Logger.Warn(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -837,10 +835,11 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 	metricas := globals.MetricasPorProceso[aviso.Pid]
 	MostrarMetricasComoTabla(aviso.Pid, *metricas)
 
+	marcosLibres := ContarMarcosLibres()
+
 	Logger.Debug(fmt.Sprintf("## Mensaje antes de enviar OK - PID: %d - Proceso Finalizado - Tamanio: %d", aviso.Pid, marcos*globals.ClientConfig.PageSize))
 
-	marcosLibres := ContarMarcosLibres()
-	Logger.Error(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
+	Logger.Warn(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
 
 	w.WriteHeader(http.StatusOK)
 }

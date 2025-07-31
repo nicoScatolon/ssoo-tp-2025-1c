@@ -1,14 +1,14 @@
 {
-    "ip_memory": "127.0.0.1",
-    "port_memory": 8002,
-    "memory_size": 4096,
-    "page_size":64,
-    "entries_per_page": 4,
-    "number_of_levels": 2,
-    "memory_delay": 500,
-    "swap_delay": 15000,
-    "swapfile_path": "/home/utnso/swapfile.bin",
-    "dump_path": "/home/utnso/dump_files/" ,
-    "script_path": "/home/utnso/scripts/",
-    "log_level": "INFO"
+  "ip_memory": "127.0.0.1",
+  "port_memory": 8002,
+  "memory_size": 4096,
+  "page_size": 64,
+  "entries_per_page": 4,
+  "number_of_levels": 2,
+  "memory_delay": 500,
+  "swap_delay": 15000,
+  "swapfile_path": "/home/utnso/swapfile.bin",
+  "dump_path": "/home/utnso/dump_files/",
+  "script_path": "/home/utnso/scripts/",
+  "log_level": "INFO"
 }
