@@ -25,10 +25,10 @@ func LevantarServidorHTTP(puerto int, mux *http.ServeMux) {
 	}
 }
 
-func IniciarConfiguracionCPU(identificadorCPU string) {
+func IniciarConfiguracionCPU(identificadorCPU string, nombreConfig string) {
 	globals.ConfigCPU = &globals.Config{}
 
-	path := fmt.Sprintf("./configsCPU/%s-config.json", identificadorCPU)
+	path := fmt.Sprintf("./config/%s-config-%s.json", identificadorCPU, nombreConfig)
 	configFile, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {

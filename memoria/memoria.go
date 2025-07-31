@@ -1,15 +1,19 @@
 package main
 
 import (
+	"log"
 	"net/http"
+	"os"
 
 	"github.com/sisoputnfrba/tp-golang/memoria/utils"
 )
 
 func main() {
-	// Inicializar Configuracion
-
-	//utils.ConfigurarLogger()
+	// Verificar que se haya pasado el nombre del config como argumento
+	if len(os.Args) < 2 {
+		log.Fatalln("Debe indicar un archivo Config. Opciones: (cp/mp-lp/swap/cache/tlb/estabilidad)")
+	}
+	nombreConfig := os.Args[1]
 
 	// Solicitudes de Kernel
 	http.HandleFunc("/inicializar-proceso", utils.InicializarProceso)
@@ -40,5 +44,5 @@ func main() {
 	//Finalizar Proceso (Kernel)
 	http.HandleFunc("/finalizar-proceso", utils.FinalizarProceso)
 
-	utils.IniciarServidor()
+	utils.IniciarServidor(nombreConfig)
 }

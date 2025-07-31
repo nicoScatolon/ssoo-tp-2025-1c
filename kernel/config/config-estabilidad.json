@@ -1,0 +1,12 @@
+{
+	"ip_memory":"192.168.0.84",
+	"port_memory": 8002,
+	"ip_kernel": "192.168.0.105",
+	"port_kernel": 8001,
+	"scheduler_algorithm":"SRT", 
+	"ready_ingress_algorithm":"PMCP", 
+	"alpha":0.75,
+	"inital_estimate": 100,
+	"suspension_time": 3000, 
+	"log_level": "INFO"
+}

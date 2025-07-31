@@ -1340,15 +1340,15 @@ func contenidoValido(data []byte) []byte {
 }
 
 // ========== INICIO DE ERRORES / CONFIGS / LOGS ===================================
-func IniciarServidor() {
+func IniciarServidor(config string) {
 	globals.ClientConfig = &globals.Config{}
-	err := IniciarConfiguracion()
+	err := IniciarConfiguracion(config)
 
 	if err != nil {
 		log.Fatalf("No se pudo cargar la configuracion: %s", err.Error())
 	}
 
-	ConfigurarLogger("memoria", globals.ClientConfig.LogLevel)
+	ConfigurarLogger(globals.ClientConfig.LogLevel)
 
 	// Inicializar estructuras dependientes de la config
 	InicializarEstructurasMemoria()
@@ -1361,8 +1361,9 @@ func IniciarServidor() {
 	}
 }
 
-func IniciarConfiguracion() error {
-	configFile, err := os.Open("config/config.json")
+func IniciarConfiguracion(config string) error {
+	path := fmt.Sprintf("config/config-%s.json", config)
+	configFile, err := os.Open(path)
 	if err != nil {
 		return err
 	}
@@ -1379,14 +1380,14 @@ func IniciarConfiguracion() error {
 var Logger *slog.Logger
 
 // Inicializa el logger global con consola + archivo
-func ConfigurarLogger(nombreModulo string, nivel string) {
+func ConfigurarLogger(nivel string) {
 	logLevel := parsearNivel(nivel)
 
 	// Crear carpeta de logs
 	_ = os.MkdirAll("logs", os.ModePerm)
 
 	// Abrir archivo de log
-	archivo, err := os.OpenFile(fmt.Sprintf("logs/%s.log", nombreModulo), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
+	archivo, err := os.OpenFile(fmt.Sprintf("logs/memoria.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
 	if err != nil {
 		log.Fatalf("No se pudo abrir archivo de log: %v", err)
 	}

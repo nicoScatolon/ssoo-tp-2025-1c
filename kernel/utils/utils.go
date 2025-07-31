@@ -1830,10 +1830,10 @@ func LoguearMetricas(pcbALogear *PCB) {
 }
 
 // ---------------Conexiones HTTP---------------
-func IniciarServidor() {
+func IniciarServidor(nombreConfig string) {
 
 	globals.ClientConfig = &globals.Config{}
-	err := IniciarConfiguracion()
+	err := IniciarConfiguracion(nombreConfig)
 
 	if err != nil {
 		log.Fatalf("No se pudo cargar la configuracion: %v", err.Error())
@@ -1850,8 +1850,9 @@ func IniciarServidor() {
 
 }
 
-func IniciarConfiguracion() error {
-	configFile, err := os.Open("configKernel/config.json")
+func IniciarConfiguracion(nombreConfig string) error {
+	path := fmt.Sprintf("config/config-%s.json", nombreConfig)
+	configFile, err := os.Open(path)
 	if err != nil {
 		return err
 	}

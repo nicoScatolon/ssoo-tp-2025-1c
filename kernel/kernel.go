@@ -12,6 +12,11 @@ import (
 )
 
 func main() {
+	// Verificar que se haya pasado el nombre del config como argumento
+	if len(os.Args) < 4 {
+		log.Fatalln("Debe indicar un archivo Config. Opciones: (cp/mp-lp/swap/cache/tlb/estabilidad)")
+	}
+	nombreConfig := os.Args[3]
 
 	// Crear archivo del perfil
 	f, err := os.Create("cpu.prof")
@@ -41,6 +46,6 @@ func main() {
 	http.HandleFunc("/handshake-cpu", utils.RecibirHandshakeCPU)
 	http.HandleFunc("/resultado-cpu", utils.HandlerDeRespuestaCPU)
 
-	utils.IniciarServidor()
+	utils.IniciarServidor(nombreConfig)
 
 }

@@ -280,7 +280,7 @@ func IniciarServidor() {
 }
 
 func IniciarConfiguracion() error {
-	configFile, err := os.Open("configsIO/config.json")
+	configFile, err := os.Open("config/config.json")
 	if err != nil {
 		return err
 	}

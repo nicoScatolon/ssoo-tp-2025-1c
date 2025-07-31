@@ -15,8 +15,13 @@ func main() {
 		log.Fatalln("Debe indicar un Identificador CPU.")
 	}
 	identificadorCPU := os.Args[1]
+	//Verificar que se paso el nombre del config como argumento
+	if len(os.Args) < 3 {
+		log.Fatalln("Debe indicar un archivo Config. Opciones: (cp/mp-lp/swap/cache/tlb/estabilidad)")
+	}
+	nombreConfig := os.Args[1]
 
-	utils.IniciarConfiguracionCPU(identificadorCPU)
+	utils.IniciarConfiguracionCPU(identificadorCPU, nombreConfig)
 
 	puerto := globals.ConfigCPU.PuertoCPU
 
