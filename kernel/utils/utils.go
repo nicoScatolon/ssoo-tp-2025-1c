@@ -375,67 +375,66 @@ func PlanificarLPConFIFO() {
 		for {
 			<-NotificarLargoPlazo
 			for {
-
 				if !ColasEstados[ESTADO_SUSP_READY].EstaVacia() {
 					Logger.Debug("Se encontro proceso en SUSP. READY")
 					proceso := ColasEstados[ESTADO_SUSP_READY].PrimeroCola()
-					for {
-						if NotificarMemoriaDesSuspender(proceso.Pcb.Pid) {
-							Logger.Debug("Proceso des-suspendido, se procede a encolar en READY")
+					if NotificarMemoriaDesSuspender(proceso.Pcb.Pid) {
+						Logger.Debug("Proceso des-suspendido, se procede a encolar en READY")
 
-							duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
-							ActualizarMetricas(&proceso.Pcb, ESTADO_SUSP_READY, int(duracion.Milliseconds()))
+						duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
+						ActualizarMetricas(&proceso.Pcb, ESTADO_SUSP_READY, int(duracion.Milliseconds()))
 
-							ColasEstados[ESTADO_SUSP_READY].Desencolar()
+						ColasEstados[ESTADO_SUSP_READY].Desencolar()
 
-							ColasEstados[ESTADO_READY].Encolar(proceso)
+						ColasEstados[ESTADO_READY].Encolar(proceso)
 
-							Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa de SUSP_READY a READY", proceso.Pcb.Pid))
+						Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa de SUSP_READY a READY", proceso.Pcb.Pid))
 
-							select {
-							case ReadyChan <- struct{}{}:
-								Logger.Debug("Se informo que hay un proceso nuevo en READY")
-							default:
-								Logger.Warn("No se pudo enviar mensaje al canal: canal bloqueado o lleno")
-							}
-							break
-						} else {
-							Logger.Debug(fmt.Sprintf("Memoria sin espacio para des-suspender PID %d desde SUSP_READY. Esperando...", proceso.Pcb.Pid))
-							break
+						select {
+						case ReadyChan <- struct{}{}:
+							Logger.Debug("Se informo que hay un proceso nuevo en READY")
+						default:
+							Logger.Warn("No se pudo enviar mensaje al canal: canal bloqueado o lleno")
 						}
+						break
+					} else {
+						Logger.Debug(fmt.Sprintf("Memoria sin espacio para des-suspender PID %d desde SUSP_READY. Esperando...", proceso.Pcb.Pid))
+						continue
 					}
 				} else if !ColasEstados[ESTADO_NEW].EstaVacia() {
 					Logger.Debug("Se encontro proceso en NEW")
+					if !ColasEstados[ESTADO_SUSP_READY].EstaVacia() {
+						Logger.Debug("Nuevo proceso apareció en SUSP_READY mientras evaluábamos NEW. Volvemos a priorizarlo.")
+						continue
+					}
 					proceso := ColasEstados[ESTADO_NEW].PrimeroCola()
 
-					for {
-						if InicializarProcesoMemoria(proceso) {
-							Logger.Debug("Hay espacio en Memoria para el proceso, se procede a encolar en READY")
+					if InicializarProcesoMemoria(proceso) {
+						Logger.Debug("Hay espacio en Memoria para el proceso, se procede a encolar en READY")
 
-							duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
-							ActualizarMetricas(&proceso.Pcb, ESTADO_NEW, int(duracion.Milliseconds()))
+						duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
+						ActualizarMetricas(&proceso.Pcb, ESTADO_NEW, int(duracion.Milliseconds()))
 
-							ColasEstados[ESTADO_NEW].Desencolar()
+						ColasEstados[ESTADO_NEW].Desencolar()
 
-							ColasEstados[ESTADO_READY].Encolar(proceso)
+						ColasEstados[ESTADO_READY].Encolar(proceso)
 
-							Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado NEW al estado READY", proceso.Pcb.Pid))
+						Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado NEW al estado READY", proceso.Pcb.Pid))
 
-							select {
-							case ReadyChan <- struct{}{}:
-								Logger.Debug("Se informo que hay un proceso nuevo en READY, Desde el planificador de largo plazo")
-							default:
-								Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
-							}
-							break //Volvemos arriba
-						} else {
-							Logger.Debug(fmt.Sprintf("Memoria sigue sin espacio para el proceso <%d>, se vuelve a esperar...", proceso.Pcb.Pid))
-							break
+						select {
+						case ReadyChan <- struct{}{}:
+							Logger.Debug("Se informo que hay un proceso nuevo en READY, Desde el planificador de largo plazo")
+						default:
+							Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
 						}
+						break //Volvemos arriba
+					} else {
+						Logger.Debug(fmt.Sprintf("Memoria sigue sin espacio para el proceso <%d>, se vuelve a esperar...", proceso.Pcb.Pid))
+						continue
 					}
 				}
-				break
 			}
+			break // No se pudo avanzar con ningún proceso, esperar nueva señal
 		}
 	}()
 }
@@ -484,12 +483,17 @@ func PlanificarLPConPMCP() {
 				// 2. Si no hay en SUSP_READY, intentamos con NEW
 				if !ColasEstados[ESTADO_NEW].EstaVacia() {
 					Logger.Debug("Hay procesos en NEW")
+					if !ColasEstados[ESTADO_SUSP_READY].EstaVacia() {
+						Logger.Debug("Nuevo proceso apareció en SUSP_READY mientras evaluábamos NEW. Volvemos a priorizarlo.")
+						continue
+					}
 
-					proceso := ColasEstados[ESTADO_NEW].DesencolarMenorTamanio()
-					duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
-					ActualizarMetricas(&proceso.Pcb, ESTADO_NEW, int(duracion.Milliseconds()))
+					proceso := ColasEstados[ESTADO_NEW].ProcesoMenorTamanio()
 
 					if InicializarProcesoMemoria(proceso) {
+						ColasEstados[ESTADO_NEW].BuscarYRemover(proceso.Pcb.Pid)
+						duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
+						ActualizarMetricas(&proceso.Pcb, ESTADO_NEW, int(duracion.Milliseconds()))
 
 						ColasEstados[ESTADO_READY].Encolar(proceso)
 
