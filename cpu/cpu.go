@@ -19,7 +19,7 @@ func main() {
 	if len(os.Args) < 3 {
 		log.Fatalln("Debe indicar un archivo Config. Opciones: (cp/mp-lp/swap/cache/tlb/estabilidad)")
 	}
-	nombreConfig := os.Args[1]
+	nombreConfig := os.Args[2]
 
 	utils.IniciarConfiguracionCPU(identificadorCPU, nombreConfig)
 
