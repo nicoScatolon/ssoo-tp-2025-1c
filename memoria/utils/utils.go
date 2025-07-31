@@ -1345,7 +1345,7 @@ func IniciarServidor() {
 }
 
 func IniciarConfiguracion() error {
-	configFile, err := os.Open("config/configMemoria.json")
+	configFile, err := os.Open("config/config.json")
 	if err != nil {
 		return err
 	}

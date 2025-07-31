@@ -1,6 +1,6 @@
 {
-    "puerto_cpu": 8015,
     "ip_cpu": "127.0.0.1",
+    "puerto_cpu": 8015,
     "ip_memoria": "127.0.0.1",
     "puerto_memoria": 8002,
     "ip_kernel": "127.0.0.1",

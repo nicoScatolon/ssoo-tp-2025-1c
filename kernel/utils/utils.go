@@ -221,7 +221,7 @@ func InicializarLargoPlazo() {
 	ProcesoInicial()
 	go func() {
 		fmt.Print("Presione Enter\n") // No tenemos que loggear esto, sino que lo muestre por consola
-		bufio.NewReader(os.Stdin).ReadBytes(' ')
+		bufio.NewReader(os.Stdin).ReadBytes('\n')
 		IniciarLargoPlazoChan <- struct{}{}
 		Logger.Debug("Mensaje enviado (chan) para inicializar plan. largo plazo")
 	}()
@@ -654,12 +654,17 @@ func PlanificarCPConSJF() {
 func PlanificarCPConSRT() {
 	go func() {
 		for {
-			<-ReadyChan
-			if HayCPULibre() {
-				EnviarProcesoAEjecutar()
-
-			} else {
-				go EvaluarDesalojo()
+			select {
+			case <-ReadyChan:
+				if HayCPULibre() {
+					EnviarProcesoAEjecutar()
+				} else {
+					go EvaluarDesalojo()
+				}
+			case <-CpuLibreChan:
+				if !ColasEstados[ESTADO_READY].EstaVacia() {
+					EnviarProcesoAEjecutar()
+				}
 			}
 		}
 	}()
@@ -669,49 +674,56 @@ func EnviarProcesoAEjecutar() {
 	duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
 	ActualizarMetricas(&proceso.Pcb, ESTADO_READY, int(duracion.Milliseconds()))
 	cpu := ObtenerCPULibre(proceso.Pcb.Pid)
-	Logger.Debug(fmt.Sprintf("CPU %s asociada al proceso PID %d", cpu.ID, proceso.Pcb.Pid))
-	canal := gestorRespuestas.Registrar(proceso.Pcb.Pid)
-	Logger.Debug(fmt.Sprintf("Creando canal para el proceso <PID:%d>", proceso.Pcb.Pid))
+	Logger.Debug(fmt.Sprintf("CPU <%s> asociada al proceso PID <%d>", cpu.ID, proceso.Pcb.Pid))
+	gestorRespuestas.Registrar(proceso.Pcb.Pid)
+	Logger.Debug(fmt.Sprintf("Creando canal para el proceso PID <%d>", proceso.Pcb.Pid))
 	EnviarADispatch(cpu, proceso.Pcb.Pid, proceso.Pcb.Pc)
 	ColasEstados[ESTADO_EXECUTE].Encolar(proceso)
-	Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado READY al estado EXECUTE", proceso.Pcb.Pid))
-	go EsperarResultadoCPU(proceso, canal)
+	Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado <READY> al estado <EXECUTE>", proceso.Pcb.Pid))
+	go EsperarResultadoCPU(proceso)
 }
-func EsperarResultadoCPU(proceso *Proceso, canal chan ResultadoCPU) {
-	Logger.Debug(fmt.Sprintf("Esperando confirmacion de CPU para PID%d", proceso.Pcb.Pid))
-	resultado := <-canal
-	Logger.Debug(fmt.Sprintf("Respuesta recibida para PID%d", resultado.Pid))
-	gestorRespuestas.Eliminar(resultado.Pid)
+func EsperarResultadoCPU(proceso *Proceso) {
+	for {
+		Logger.Debug(fmt.Sprintf("Esperando confirmacion de CPU para PID <%d>", proceso.Pcb.Pid))
+		resultado := <-gestorRespuestas.canales[proceso.Pcb.Pid]
+		Logger.Debug(fmt.Sprintf("Respuesta recibida para PID <%d>", resultado.Pid))
+		//gestorRespuestas.Eliminar(resultado.Pid)
 
-	proceso.Pcb.Pc = resultado.Pc
-	proceso.Pcb.Motivo = resultado.Motivo
+		proceso.Pcb.Pc = resultado.Pc
+		proceso.Pcb.Motivo = resultado.Motivo
 
-	switch resultado.Motivo {
-	case "Interrupcion":
-		R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
-		alpha := globals.ClientConfig.Alpha
-		estAnterior := proceso.Pcb.Estimacion
-		proceso.Pcb.Estimacion = float64(R)*alpha + (1-alpha)*estAnterior
-		Logger.Debug(fmt.Sprintf("Estimacion anterior del proceso <PID> %d) -(<Estimacion Anterior> %f)", proceso.Pcb.Pid, estAnterior))
-		Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso (<PID> %d) -(<Estimacion> %f) ", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
-
-	case "Dump Memory":
-		R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
-		alpha := globals.ClientConfig.Alpha
-		estAnterior := proceso.Pcb.Estimacion
-		proceso.Pcb.Estimacion = float64(R)*alpha + (1-alpha)*estAnterior
-		Logger.Debug(fmt.Sprintf("Estimacion anterior del proceso <PID> %d) -(<Estimacion Anterior> %f)", proceso.Pcb.Pid, estAnterior))
-		Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso (<PID> %d) -(<Estimacion> %f) ", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
-	case "Desalojo":
-		R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
-		proceso.Pcb.Estimacion -= float64(R)
+		switch resultado.Motivo {
+		case "Interrupcion":
+			R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
+			alpha := globals.ClientConfig.Alpha
+			estAnterior := proceso.Pcb.Estimacion
+			proceso.Pcb.Estimacion = float64(R)*alpha + (1-alpha)*estAnterior
+			Logger.Debug(fmt.Sprintf("Estimacion anterior del proceso <PID> <%d> -(Estimacion Anterior) <%f>", proceso.Pcb.Pid, estAnterior))
+			Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso <PID> <%d>    -(Estimacion) <%f>", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
+			ProcesarResultadoCPU(resultado)
+		case "Dump Memory":
+			R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
+			alpha := globals.ClientConfig.Alpha
+			estAnterior := proceso.Pcb.Estimacion
+			proceso.Pcb.Estimacion = float64(R)*alpha + (1-alpha)*estAnterior
+			Logger.Debug(fmt.Sprintf("Estimacion anterior del proceso <PID> <%d> -(Estimacion Anterior) <%f>", proceso.Pcb.Pid, estAnterior))
+			Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso    <PID> <%d> -(Estimacion) <%f> ", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
+			ProcesarResultadoCPU(resultado)
+		case "Desalojo":
+			R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
+			proceso.Pcb.Estimacion -= float64(R)
+			Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso <PID> <%d>   (Estimacion) <%f>", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
+			ProcesarResultadoCPU(resultado)
+		default:
+			ProcesarResultadoCPU(resultado)
+		}
 	}
-	ProcesarResultadoCPU(resultado)
 }
 func EvaluarDesalojo() {
 	menorReady := ColasEstados[ESTADO_READY].ObtenerMenorEstimacion()
 	mayorExec := ColasEstados[ESTADO_EXECUTE].ObtenerMayorEstimacion()
 	if menorReady.Pcb.Estimacion < mayorExec.Pcb.Estimacion {
+		Logger.Info("")
 		CpuA := ObtenerCpuConPID(mayorExec.Pcb.Pid)
 		CheckInterrut(CpuA, mayorExec.Pcb.Pid)
 
@@ -720,23 +732,25 @@ func EvaluarDesalojo() {
 		ActualizarMetricas(&procesoADesalojar.Pcb, ESTADO_EXECUTE, int(duracionE.Milliseconds()))
 		ColasEstados[ESTADO_READY].Encolar(procesoADesalojar)
 
+		procesoAEjecutar := ColasEstados[ESTADO_READY].BuscarYRemover(menorReady.Pcb.Pid)
+		duracionR := time.Since(procesoAEjecutar.Pcb.TiempoEntradaEstado)
+		ActualizarMetricas(&procesoAEjecutar.Pcb, ESTADO_READY, int(duracionR.Milliseconds()))
+		Logger.Info(fmt.Sprintf("## (<PID %d) - Desalojado por algoritmo SRT", procesoADesalojar.Pcb.Pid))
+		Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado <EXECUTE> al estado <READY>", procesoADesalojar.Pcb.Pid))
+		Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado <READY> al estado <EXECUTE>", procesoAEjecutar.Pcb.Pid))
+		ColasEstados[ESTADO_EXECUTE].Encolar(procesoAEjecutar)
+
 		select {
 		case ReadyChan <- struct{}{}:
 			Logger.Debug("Se informo que hay un proceso nuevo en READY")
 		default:
 			Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
 		}
-
-		procesoAEjecutar := ColasEstados[ESTADO_READY].BuscarYRemover(menorReady.Pcb.Pid)
-		duracionR := time.Since(procesoAEjecutar.Pcb.TiempoEntradaEstado)
-		ActualizarMetricas(&procesoAEjecutar.Pcb, ESTADO_READY, int(duracionR.Milliseconds()))
-		ColasEstados[ESTADO_EXECUTE].Encolar(procesoAEjecutar)
-
 		Cpu := AsignarCPU(CpuA.ID, procesoAEjecutar.Pcb.Pid)
 		EnviarADispatch(Cpu, procesoAEjecutar.Pcb.Pid, procesoAEjecutar.Pcb.Pc)
-
-		canal := gestorRespuestas.Registrar(procesoAEjecutar.Pcb.Pid)
-		go EsperarResultadoCPU(procesoAEjecutar, canal)
+		Logger.Debug(fmt.Sprintf("PID <%d> mandado a la CPU <%s> por replanificacion de SRT", procesoAEjecutar.Pcb.Pid, Cpu.ID))
+		gestorRespuestas.Registrar(procesoAEjecutar.Pcb.Pid)
+		go EsperarResultadoCPU(procesoAEjecutar)
 
 	}
 }
@@ -770,9 +784,6 @@ func ProcesarResultadoCPU(resultado ResultadoCPU) {
 		Logger.Info(fmt.Sprintf("## (<PID%d>) - Solicito syscall: <INIT_PROC>", resultado.Pid))
 		INIT_PROC(resultado.Argumento1, resultado.Argumento2)
 		EnviarAContinuarCPU(Cpu, resultado.Pid, false)
-	case "Replanificacion":
-		Logger.Debug(fmt.Sprintf("Se detecto motivo para PID %d: Replanificacion", resultado.Pid))
-		// Implementar más adelante
 	default:
 		Logger.Warn(fmt.Sprintf("Motivo desconocido para PID %d: %s", resultado.Pid, resultado.Motivo))
 	}
@@ -1029,8 +1040,11 @@ func (cola *ColaProcesos) ObtenerMayorEstimacion() *Proceso {
 	}
 
 	mayor := cola.procesos[0]
+	tiempoEjecutado := time.Since(mayor.Pcb.TiempoEntradaEstado)
+	estimacionActual := mayor.Pcb.Estimacion - float64(tiempoEjecutado.Milliseconds())
+
 	for _, p := range cola.procesos[1:] {
-		if p.Pcb.Estimacion > mayor.Pcb.Estimacion {
+		if p.Pcb.Estimacion > estimacionActual {
 			mayor = p
 		}
 	}
@@ -1632,7 +1646,6 @@ func EXIT() {
 	LoguearProcesosEnColas()
 
 	LoguearMetricas(&proceso.Pcb)
-
 	LiberarPCB(proceso)
 	select {
 	case NotificarLargoPlazo <- struct{}{}:
@@ -1679,7 +1692,6 @@ func DUMP_MEMORY() {
 }
 
 func IO(nombreIO string, duracionMs int) {
-	//Obtener el PID
 	ColaIO.mutexColaPID.Lock()
 	pid := ColaIO.DesencolarPID()
 	ColaIO.mutexColaPID.Unlock()
@@ -1814,6 +1826,7 @@ func LoguearMetricas(pcbALogear *PCB) {
 			pcbALogear.Mtiempo[i],
 		))
 	}
+	Logger.Info(fmt.Sprintf("PID <%d> Tiempo de espera promedio <%d>", pcbALogear.Pid, pcbALogear.Mtiempo[ESTADO_READY]/pcbALogear.Mestado[ESTADO_READY]))
 }
 
 // ---------------Conexiones HTTP---------------
