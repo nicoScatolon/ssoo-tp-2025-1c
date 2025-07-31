@@ -69,9 +69,36 @@ func InicializarProceso(w http.ResponseWriter, r *http.Request) {
 
 	Logger.Info(fmt.Sprintf("## PID: <%d> - Proceso Creado - Tamanio: <%d>", info.Pcb.Pid, info.Tamanio))
 
+	marcos, err := ObtenerTodosLosMarcosAsignados(info.Pcb.Pid)
+	if err != nil {
+		Logger.Error(fmt.Sprintf("Error al obtener marcos de proceso: %s", err))
+		http.Error(w, "Error al obtener marcos de proceso", http.StatusInternalServerError)
+		return
+	}
+
+	Logger.Debug(fmt.Sprintf("## PID: <%d> - Marcos Reservados: %v", info.Pcb.Pid, marcos))
+
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
 }
+
+func ObtenerTodosLosMarcosAsignados(pid int) ([]int, error) {
+	globals.MutexTablasDeMemoria.RLock()
+	defer globals.MutexTablasDeMemoria.RUnlock()
+
+	tabla, ok := globals.TablasDeMemoria[pid]
+	if !ok {
+		return nil, fmt.Errorf("proceso no encontrado")
+	}
+
+	marcos := make([]int, 0, len(tabla.MarcosAsignados))
+	for marco := range tabla.MarcosAsignados {
+		marcos = append(marcos, marco)
+	}
+	return marcos, nil
+}
+
+
 
 // reservar Marcos
 // Crear tabla raiz
@@ -99,6 +126,7 @@ func InicializarProcesoEnMemoria(info globals.InfoInstruccionesProceso) error {
 	for _, marco := range marcos {
 		globals.TablasDeMemoria[info.Pcb.Pid].MarcosAsignados[marco] = false //marcos libre, pero asignados al proceso
 	}
+	Logger.Debug(fmt.Sprintf("## PID: <%d> - Marcos Reservados: %v", info.Pcb.Pid, globals.TablasDeMemoria[info.Pcb.Pid].MarcosAsignados))
 
 	marcosLibres := ContarMarcosLibres()
 	Logger.Error(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
@@ -362,7 +390,7 @@ func ObtenerMarcoDesdeIndices(pid int, indices []int) (int, error) {
 	return -1, fmt.Errorf("no se pudo obtener el marco")
 }
 
-func ObtenerMarcosDeProceso(pid int) ([]globals.OrdenDeSwap, error) {
+func ObtenerMarcosOrdenadosDeProceso(pid int) ([]globals.OrdenDeSwap, error) {
 	globals.MutexTablasDeMemoria.Lock()
 	defer globals.MutexTablasDeMemoria.Unlock()
 
@@ -684,9 +712,16 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 }
 
 func LiberarMemoriaFisica(pid int) (int, error) {
-	marcosOrdenados, err := ObtenerMarcosDeProceso(pid)
+	marcosAsignados, err := ObtenerTodosLosMarcosAsignados(pid)
+	
+	if err != nil {
+		Logger.Error(fmt.Sprintf("error al obtener marcos del proceso PID %d: %s", pid, err))
+		return -1, err
+	}
 
-	if marcosOrdenados == nil {
+	Logger.Warn(fmt.Sprintf("Liberando memoria fisica del proceso PID %d, marcos: %v", pid, marcosAsignados))
+
+	if marcosAsignados == nil {
 		Logger.Warn("Se intento liberar memoria fisica pero no había nada para liberar")
 		return 0, nil
 	}
@@ -695,21 +730,17 @@ func LiberarMemoriaFisica(pid int) (int, error) {
 		return -1, fmt.Errorf("error al obtener marcos del proceso PID %d: %s", pid, err)
 	}
 
-	var marcos []int
-	for _, orden := range marcosOrdenados {
-		marcos = append(marcos, orden.Marco)
-	}
 
-	err = LiberarMarcos(marcos)
+	err = LiberarMarcos(marcosAsignados)
 	if err != nil {
 		return -1, fmt.Errorf("error al liberar uno o mas marcos del proceso PID %d: %s", pid, err)
 	}
 
 	Logger.Debug(fmt.Sprintf("memoria liberada para el proceso PID %d", pid))
 
-	Logger.Warn(fmt.Sprintf("Memoria liberada: %d", len(marcosOrdenados)*globals.ClientConfig.PageSize))
+	Logger.Warn(fmt.Sprintf("Memoria liberada: %d", len(marcosAsignados)*globals.ClientConfig.PageSize))
 
-	return len(marcosOrdenados), nil
+	return len(marcosAsignados), nil
 }
 
 // --- Des-Suspension del Proceso ---
@@ -1006,7 +1037,7 @@ func ProcesoYaExisteEnSwap(pid int) bool {
 }
 
 func EscribirMarcosEnOrden(file *os.File, pid int) ([]globals.OrdenDeSwap, error) {
-	ordenMarcos, err := ObtenerMarcosDeProceso(pid)
+	ordenMarcos, err := ObtenerMarcosOrdenadosDeProceso(pid)
 	if err != nil {
 		return nil, fmt.Errorf("error al obtener marcos del proceso PID %d: %s", pid, err)
 	}
@@ -1299,28 +1330,28 @@ func GenerarArchivoMemoryDump(pid int) error {
 	}
 	defer file.Close()
 
-	ordenMarcos, err := ObtenerMarcosDeProceso(pid)
+	marcos, err := ObtenerTodosLosMarcosAsignados(pid)
 	if err != nil {
-		return fmt.Errorf("error al obtener marcos del proceso PIDF %d: %s", pid, err)
+		return fmt.Errorf("error al obtener marcos del proceso PID %d: %s", pid, err)
 	}
 
-	for i, ordenMarco := range ordenMarcos {
-		contenido, err := ObtenerContenidoMarco(ordenMarco.Marco)
+	for i, marco := range marcos {
+		contenido, err := ObtenerContenidoMarco(marco)
 		if err != nil {
-			Logger.Error("Fallo al obtener marco", "marco", ordenMarco.Marco, "indice", i, "error", err)
-			return fmt.Errorf("error al obtener marco %d (indice %d): %w", ordenMarco.Marco, i, err)
+			Logger.Error("Fallo al obtener marco", "marco", marco, "indice", i, "error", err)
+			return fmt.Errorf("error al obtener marco %d (indice %d): %w", marco, i, err)
 		}
 
 		contVal := contenidoValido(contenido)
 		if len(contVal) == 0 {
-			Logger.Debug(fmt.Sprintf("Marco %d (indice %d) está vacío, se omite en dump", ordenMarco.Marco, i))
+			Logger.Debug(fmt.Sprintf("Marco %d (indice %d) está vacío, se omite en dump", marco, i))
 			continue
 		}
 
-		file.WriteString(fmt.Sprintf("Marco %d:\n", ordenMarco.Marco))
+		file.WriteString(fmt.Sprintf("Marco %d:\n", marco))
 		if _, err := file.Write(contVal); err != nil {
-			Logger.Error("Fallo al escribir marco en dump", "marco", ordenMarco.Marco, "indice", i, "error", err)
-			return fmt.Errorf("error al escribir marco %d (indice %d) en dump: %w", ordenMarco.Marco, i, err)
+			Logger.Error("Fallo al escribir marco en dump", "marco", marco, "indice", i, "error", err)
+			return fmt.Errorf("error al escribir marco %d (indice %d) en dump: %w", marco, i, err)
 		}
 		file.WriteString("\n")
 	}
@@ -1387,7 +1418,7 @@ func ConfigurarLogger(nivel string) {
 	_ = os.MkdirAll("logs", os.ModePerm)
 
 	// Abrir archivo de log
-	archivo, err := os.OpenFile(fmt.Sprintf("logs/memoria.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
+	archivo, err := os.OpenFile("logs/memoria.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0666)
 	if err != nil {
 		log.Fatalf("No se pudo abrir archivo de log: %v", err)
 	}
