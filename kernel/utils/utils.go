@@ -634,8 +634,8 @@ func PlanificarCPConSJF() {
 							alpha := globals.ClientConfig.Alpha
 							estAnterior := proceso.Pcb.Estimacion
 							proceso.Pcb.Estimacion = float64(R)*alpha + (1-alpha)*estAnterior
-							Logger.Debug(fmt.Sprintf("Estimacion anterior del proceso <PID> %d) -(<Estimacion Anterior> %f)", proceso.Pcb.Pid, estAnterior))
-							Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso (<PID> %d) -(<Estimacion> %f) ", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
+							Logger.Info(fmt.Sprintf("Estimacion anterior del proceso <PID> %d) -(<Estimacion Anterior> %f)", proceso.Pcb.Pid, estAnterior))
+							Logger.Info(fmt.Sprintf("Nueva estimacion del proceso (<PID> %d) -(<Estimacion> %f) ", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
 							ProcesarResultadoCPU(resultado)
 
 						case "Dump Memory":
@@ -643,8 +643,8 @@ func PlanificarCPConSJF() {
 							alpha := globals.ClientConfig.Alpha
 							estAnterior := proceso.Pcb.Estimacion
 							proceso.Pcb.Estimacion = float64(R)*alpha + (1-alpha)*estAnterior
-							Logger.Debug(fmt.Sprintf("Estimacion anterior del proceso <PID> %d) -(<Estimacion Anterior> %f)", proceso.Pcb.Pid, estAnterior))
-							Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso (<PID> %d) -(<Estimacion> %f) ", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
+							Logger.Info(fmt.Sprintf("Estimacion anterior del proceso <PID> %d) -(<Estimacion Anterior> %f)", proceso.Pcb.Pid, estAnterior))
+							Logger.Info(fmt.Sprintf("Nueva estimacion del proceso (<PID> %d) -(<Estimacion> %f) ", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
 							ProcesarResultadoCPU(resultado)
 						default:
 							ProcesarResultadoCPU(resultado)
@@ -702,21 +702,21 @@ func EsperarResultadoCPU(proceso *Proceso) {
 			alpha := globals.ClientConfig.Alpha
 			estAnterior := proceso.Pcb.Estimacion
 			proceso.Pcb.Estimacion = float64(R)*alpha + (1-alpha)*estAnterior
-			Logger.Debug(fmt.Sprintf("Estimacion anterior del proceso <PID> <%d> -(Estimacion Anterior) <%f>", proceso.Pcb.Pid, estAnterior))
-			Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso <PID> <%d>    -(Estimacion) <%f>", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
+			Logger.Info(fmt.Sprintf("Estimacion anterior del proceso <PID> <%d> -(Estimacion Anterior) <%f>", proceso.Pcb.Pid, estAnterior))
+			Logger.Info(fmt.Sprintf("Nueva estimacion del proceso <PID> <%d>    -(Estimacion) <%f>", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
 			ProcesarResultadoCPU(resultado)
 		case "Dump Memory":
 			R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
 			alpha := globals.ClientConfig.Alpha
 			estAnterior := proceso.Pcb.Estimacion
 			proceso.Pcb.Estimacion = float64(R)*alpha + (1-alpha)*estAnterior
-			Logger.Debug(fmt.Sprintf("Estimacion anterior del proceso <PID> <%d> -(Estimacion Anterior) <%f>", proceso.Pcb.Pid, estAnterior))
-			Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso    <PID> <%d> -(Estimacion) <%f> ", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
+			Logger.Info(fmt.Sprintf("Estimacion anterior del proceso <PID> <%d> -(Estimacion Anterior) <%f>", proceso.Pcb.Pid, estAnterior))
+			Logger.Info(fmt.Sprintf("Nueva estimacion del proceso    <PID> <%d> -(Estimacion) <%f> ", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
 			ProcesarResultadoCPU(resultado)
 		case "Desalojo":
 			R := time.Since(proceso.Pcb.TiempoEntradaEstado).Milliseconds()
 			proceso.Pcb.Estimacion -= float64(R)
-			Logger.Debug(fmt.Sprintf("Nueva estimacion del proceso <PID> <%d>   (Estimacion) <%f>", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
+			Logger.Info(fmt.Sprintf("Nueva estimacion del proceso <PID> <%d>   (Estimacion) <%f>", proceso.Pcb.Pid, proceso.Pcb.Estimacion))
 			ProcesarResultadoCPU(resultado)
 		default:
 			ProcesarResultadoCPU(resultado)
@@ -727,11 +727,14 @@ func EvaluarDesalojo() {
 	menorReady := ColasEstados[ESTADO_READY].ObtenerMenorEstimacion()
 	mayorExec := ColasEstados[ESTADO_EXECUTE].ObtenerMayorEstimacion()
 	if menorReady.Pcb.Estimacion < mayorExec.Pcb.Estimacion {
-		Logger.Info("")
+		procesoADesalojar := ColasEstados[ESTADO_EXECUTE].BuscarYRemover(mayorExec.Pcb.Pid)
+		if procesoADesalojar == nil {
+			Logger.Warn(fmt.Sprintf("No se encontro al proceso PID: %d en EXECUTE", mayorExec.Pcb.Pid))
+			return
+		}
 		CpuA := ObtenerCpuConPID(mayorExec.Pcb.Pid)
 		CheckInterrut(CpuA, mayorExec.Pcb.Pid)
 
-		procesoADesalojar := ColasEstados[ESTADO_EXECUTE].BuscarYRemover(mayorExec.Pcb.Pid)
 		duracionE := time.Since(procesoADesalojar.Pcb.TiempoEntradaEstado)
 		ActualizarMetricas(&procesoADesalojar.Pcb, ESTADO_EXECUTE, int(duracionE.Milliseconds()))
 		ColasEstados[ESTADO_READY].Encolar(procesoADesalojar)
