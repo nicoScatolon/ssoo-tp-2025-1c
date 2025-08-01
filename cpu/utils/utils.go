@@ -211,14 +211,11 @@ func HandleInterrupt(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Error decodificando interrupcion", http.StatusBadRequest)
 		return
 	}
+	globals.Interrupcion <- struct{}{}
 
 	globals.TERMINADOMutex.Lock()
 	globals.TERMINADO = true
 	globals.TERMINADOMutex.Unlock()
-
-	globals.INTERRUPCIONMutex.Lock()
-	globals.INTERRUPCION = true
-	globals.INTERRUPCIONMutex.Unlock()
 
 	Logger.Info("## Llega interrupcion al puerto Interrupt")
 
@@ -285,21 +282,40 @@ func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 			Logger.Error("Error al obtener instruccion", "error", err)
 			panic(err)
 		}
+		// if instr[0] == "IO" {
+		// 	globals.TERMINADO = true
+		// 	VerificarInterrupcion(instr, ctx)
 
-		EjecutarInstruccion(instr, ctx)
-
+		// }
 		// CheckInterrupt
-		if globals.INTERRUPCION {
+		globals.INTERRUPCIONMutex.Lock()
+		interrupcion := globals.INTERRUPCION
+		globals.INTERRUPCIONMutex.Unlock()
+		if interrupcion {
+			globals.TERMINADO = true
 			GuardarPaginasDeCacheEnMemoria(ctx.PID)
 			LimpiarTLB()
 			LimpiarCache()
 			Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
 			NotificarInterruptAlKernel(*ctx, instr, "Replanificacion")
+			return
 		}
-
+		//VerificarInterrupcion(instr, ctx)
+		// VerificarInterrupcion(instr, ctx)
+		EjecutarInstruccion(instr, ctx)
 	}
-
 }
+
+// func VerificarInterrupcion(instr []string, ctx *globals.ContextoEjecucion) {
+// 	Logger.Debug("Soy antes")
+
+// 	<-globals.Interrupcion
+// 	Logger.Debug("Soy despues")
+// 	GuardarPaginasDeCacheEnMemoria(ctx.PID)
+// 	LimpiarTLB()
+// 	LimpiarCache()
+// 	NotificarInterruptAlKernel(*ctx, instr, "Replanificacion")
+// }
 
 // Fetch
 func ObtenerInstruccion(ctx globals.ContextoEjecucion) ([]string, error) {
@@ -564,11 +580,12 @@ func EnviarSyscallBloqueante(ctx *globals.ContextoEjecucion, instr []string) err
 	globals.CanalesMutex.Unlock()
 
 	body := map[string]interface{}{
-		"pid":    ctx.PID,
-		"pc":     ctx.PC,
-		"motivo": motivoFinal,
-		"args1":  args1,
-		"args2":  args2,
+		"pid":     ctx.PID,
+		"pc":      ctx.PC,
+		"motivo":  motivoFinal,
+		"args1":   args1,
+		"args2":   args2,
+		"syscall": false,
 	}
 
 	Logger.Debug(fmt.Sprintf("Enviando Syscall <%s> a Kernel...", instr[0]))
@@ -644,11 +661,12 @@ func EnviarSyscallNoBloqueante(ctx *globals.ContextoEjecucion, instr []string) e
 	Logger.Debug(fmt.Sprintf("Argumento 1: %s, Argumento 2: %d", args1, args2))
 
 	body := map[string]interface{}{
-		"pid":    ctx.PID,
-		"pc":     ctx.PC,
-		"motivo": motivoFinal,
-		"args1":  args1,
-		"args2":  args2,
+		"pid":     ctx.PID,
+		"pc":      ctx.PC,
+		"motivo":  motivoFinal,
+		"args1":   args1,
+		"args2":   args2,
+		"syscall": true,
 	}
 
 	Logger.Debug(fmt.Sprintf("Enviando Syscall <%s> a Kernel...", instr[0]))
@@ -697,8 +715,9 @@ func NotificarInterruptAlKernel(ctx globals.ContextoEjecucion, instr []string, m
 		"motivo": motivo,
 		// "args1":   instr[1],
 		// "args2":   instr[2],
-		"args1": "",
-		"args2": 0,
+		"args1":   "",
+		"args2":   0,
+		"syscall": false,
 	}
 	jsonBody, _ := json.Marshal(body)
 	resp, err := http.Post(fmt.Sprintf("http://%s:%d/resultado-cpu", globals.ConfigCPU.IPKernel, globals.ConfigCPU.PuertoKernel), "application/json", bytes.NewBuffer(jsonBody))
@@ -859,7 +878,7 @@ func AgregarATLB(pid int, pagina int, marco int) {
 				paginaAReemplazar = pag
 			}
 		}
-		Logger.Debug(fmt.Sprintf("Reemplazando pagina %d por pagina %d", paginaAReemplazar, pagina))
+		Logger.Info(fmt.Sprintf("Reemplazando pagina %d por pagina %d", paginaAReemplazar, pagina))
 	case "FIFO":
 		var tiempoCargaMin time.Time
 		for pag, entrada := range globals.TLB {
@@ -868,7 +887,7 @@ func AgregarATLB(pid int, pagina int, marco int) {
 				paginaAReemplazar = pag
 			}
 		}
-		Logger.Debug(fmt.Sprintf("Reemplazando pagina %d por pagina %d", paginaAReemplazar, pagina))
+		Logger.Info(fmt.Sprintf("Reemplazando pagina %d por pagina %d", paginaAReemplazar, pagina))
 	default:
 		Logger.Warn("Algoritmo de reemplazo de TLB desconocido", "algoritmo", globals.ConfigCPU.TLBReplacement)
 	}
@@ -1261,7 +1280,7 @@ func ReemplazarPagina(idx int, viejaPagina int, nuevaPagina int, nuevaEntrada *g
 	globals.Cache[nuevaPagina] = nuevaEntrada
 	globals.PunteroClock = (idx + 1) % len(globals.OrdenCache)
 	//globals.CacheMutex.Unlock()
-	Logger.Error(fmt.Sprintf("Reemplazando pagina %d por pagina %d en cache", viejaPagina, nuevaPagina))
+	Logger.Info(fmt.Sprintf("Reemplazando pagina %d por pagina %d en cache", viejaPagina, nuevaPagina))
 }
 
 func LimpiarCache() {

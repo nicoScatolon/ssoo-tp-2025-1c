@@ -69,15 +69,6 @@ func InicializarProceso(w http.ResponseWriter, r *http.Request) {
 
 	Logger.Info(fmt.Sprintf("## PID: <%d> - Proceso Creado - Tamanio: <%d>", info.Pcb.Pid, info.Tamanio))
 
-	// marcos, err := ObtenerTodosLosMarcosAsignados(info.Pcb.Pid)
-	// if err != nil {
-	// 	Logger.Error(fmt.Sprintf("Error al obtener marcos de proceso: %s", err))
-	// 	http.Error(w, "Error al obtener marcos de proceso", http.StatusInternalServerError)
-	// 	return
-	// }
-
-	// Logger.Debug(fmt.Sprintf("## PID: <%d> - Marcos Reservados: %v", info.Pcb.Pid, marcos))
-
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte("OK"))
 }
@@ -131,7 +122,7 @@ func InicializarProcesoEnMemoria(info globals.InfoInstruccionesProceso) error {
 	Logger.Debug(fmt.Sprintf("## PID: <%d> - Marcos Reservados: %v", info.Pcb.Pid, globals.TablasDeMemoria[info.Pcb.Pid].MarcosAsignados))
 
 	marcosLibres := ContarMarcosLibres()
-	Logger.Warn(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
+	Logger.Debug(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
 
 	return nil
 }
@@ -709,7 +700,7 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	Logger.Info(fmt.Sprintf("## PID <%d> - Proceso Suspendido - Tamanio Liberado: %d", pid, (marcosLiberados * globals.ClientConfig.PageSize)))
 
 	marcosLibres := ContarMarcosLibres()
-	Logger.Warn(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
+	Logger.Debug(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -722,7 +713,7 @@ func LiberarMemoriaFisica(pid int) (int, error) {
 		return -1, err
 	}
 
-	Logger.Warn(fmt.Sprintf("Liberando memoria fisica del proceso PID %d, marcos: %v", pid, marcosAsignados))
+	Logger.Debug(fmt.Sprintf("Liberando memoria fisica del proceso PID %d, marcos: %v", pid, marcosAsignados))
 
 	if marcosAsignados == nil {
 		Logger.Warn("Se intento liberar memoria fisica pero no habia nada para liberar")
@@ -736,7 +727,7 @@ func LiberarMemoriaFisica(pid int) (int, error) {
 
 	Logger.Debug(fmt.Sprintf("memoria liberada para el proceso PID %d", pid))
 
-	Logger.Warn(fmt.Sprintf("Memoria liberada: %d", len(marcosAsignados)*globals.ClientConfig.PageSize))
+	Logger.Debug(fmt.Sprintf("Memoria liberada: %d", len(marcosAsignados)*globals.ClientConfig.PageSize))
 
 	return len(marcosAsignados), nil
 }
@@ -779,7 +770,7 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 	Logger.Info(fmt.Sprintf("## PID <%d> - Proceso Des-suspendido - Tamanio asignado: %d", pid, (marcosAsignados * globals.ClientConfig.PageSize)))
 
 	marcosLibres := ContarMarcosLibres()
-	Logger.Warn(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
+	Logger.Debug(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -839,7 +830,7 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 
 	Logger.Debug(fmt.Sprintf("## Mensaje antes de enviar OK - PID: %d - Proceso Finalizado - Tamanio: %d", aviso.Pid, marcos*globals.ClientConfig.PageSize))
 
-	Logger.Warn(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
+	Logger.Debug(fmt.Sprintf("Espacio libre: %d", marcosLibres*globals.ClientConfig.PageSize))
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -869,7 +860,6 @@ func EliminarProcesoDeSwap(pid int) error {
 	globals.MutexArchivoSwap.Lock()
 	defer globals.MutexArchivoSwap.Unlock()
 
-
 	path := globals.ClientConfig.SwapfilePath
 
 	file, err := os.OpenFile(path, os.O_RDWR, 0666)
@@ -891,11 +881,11 @@ func EliminarProcesoDeSwap(pid int) error {
 	if err := LiberarMemoriaSwap(pid); err != nil {
 		return err
 	}
-	
+
 	if err := LimpiarRangoEnArchivo(file, mapaSwap.Base, mapaSwap.Limite); err != nil {
-			return err
+		return err
 	}
-	
+
 	return nil
 }
 
@@ -1338,7 +1328,7 @@ func GenerarArchivoMemoryDump(pid int) error {
 			return fmt.Errorf("error al obtener marco %d (indice %d): %w", marco, i, err)
 		}
 
-		contVal := contenidoValido(contenido)
+		contVal := ContenidoValido(contenido)
 		if len(contVal) == 0 {
 			Logger.Debug(fmt.Sprintf("Marco %d (indice %d) está vacío, se omite en dump", marco, i))
 			continue
@@ -1357,13 +1347,36 @@ func GenerarArchivoMemoryDump(pid int) error {
 	return nil
 }
 
-func contenidoValido(data []byte) []byte {
+func ContenidoValido(data []byte) []byte {
 	for i, b := range data {
 		if b == 0 {
 			return data[:i]
 		}
 	}
 	return data
+}
+
+func LimpiarArchivoSwap() {
+	globals.MutexArchivoSwap.Lock()
+	defer globals.MutexArchivoSwap.Unlock()
+
+	path := globals.ClientConfig.SwapfilePath
+
+	// Verificar si el archivo existe
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		Logger.Debug("Archivo SWAP no existe, no se limpia")
+		return
+	}
+
+	// Truncar el archivo existente
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_TRUNC, 0666)
+	if err != nil {
+		Logger.Error(fmt.Sprintf("error al truncar archivo SWAP: %s", err))
+		return
+	}
+	defer file.Close()
+
+	Logger.Debug("Archivo SWAP truncado correctamente")
 }
 
 // ========== INICIO DE ERRORES / CONFIGS / LOGS ===================================
@@ -1376,6 +1389,8 @@ func IniciarServidor(config string) {
 	}
 
 	ConfigurarLogger(globals.ClientConfig.LogLevel)
+
+	LimpiarArchivoSwap()
 
 	// Inicializar estructuras dependientes de la config
 	InicializarEstructurasMemoria()

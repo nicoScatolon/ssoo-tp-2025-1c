@@ -8,11 +8,11 @@ import (
 // Config contiene la configuración del módulo CPU
 type Config struct {
 	IPCpu            string `json:"ip_cpu"`
-	PuertoCPU        int    `json:"puerto_cpu"`
-	IPMemoria        string `json:"ip_memoria"`
-	PuertoMemoria    int    `json:"puerto_memoria"`
+	PuertoCPU        int    `json:"port_cpu"`
+	IPMemoria        string `json:"ip_memory"`
+	PuertoMemoria    int    `json:"port_memory"`
 	IPKernel         string `json:"ip_kernel"`
-	PuertoKernel     int    `json:"puerto_kernel"`
+	PuertoKernel     int    `json:"port_kernel"`
 	TLBEntries       int    `json:"tlb_entries"`
 	TLBReplacement   string `json:"tlb_replacement"`
 	CacheEntries     int    `json:"cache_entries"`
@@ -103,5 +103,7 @@ var CacheMutex sync.Mutex
 var CanalesContinuar = make(map[int]chan Continuar) // PID → canal (con motivo)
 var CanalesMutex sync.Mutex
 
-var OrdenCache []int //Esto supongo que si
-var PunteroClock int // Diria que no, es unico en el sistema y solo se mueve cuando se intenta recorrer
+var OrdenCache []int
+var PunteroClock int
+var Interrupcion = make(chan struct{})
+var InterrupcionesMutex sync.Mutex
