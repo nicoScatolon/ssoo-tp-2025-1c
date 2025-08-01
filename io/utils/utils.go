@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"log"
 
 	"github.com/sisoputnfrba/tp-golang/io/globals"
 	"github.com/sisoputnfrba/tp-golang/utils/colorLogs"
@@ -92,16 +93,20 @@ func SolicitudEjecucionHandler(w http.ResponseWriter, r *http.Request) {
 	done := make(chan struct{})
 
 	go func() {
-		for restante := solicitud.Tiempo; restante > 0; restante -= 100 {
-			fmt.Printf("\r\033[K PID %d - IO en curso... quedan %d ms", solicitud.PID, restante)
-			os.Stdout.Sync() 
-			time.Sleep(100 * time.Millisecond)
-		}
-		fmt.Printf("\r\033[K PID %d - IO en curso... quedan 0 ms\n", solicitud.PID)
-		close(done)
+	for restante := solicitud.Tiempo; restante > 0; restante -= 100 {
+		totalSegundos := restante / 1000
+		minutos := totalSegundos / 60
+		segundos := totalSegundos % 60
+
+		fmt.Printf("\r\033[K PID %d - IO en curso... quedan %d min %d seg (%d ms)", solicitud.PID, minutos, segundos, restante)
+		os.Stdout.Sync()
+		time.Sleep(100 * time.Millisecond)
+	}
+	fmt.Printf("\r\033[K PID %d - IO en curso... quedan 0 min 0 seg (0 ms)\n", solicitud.PID)
+	close(done)
 	}()
 
-	select {
+select {
 	case <-done:
 		Logger.Info(fmt.Sprintf("## PID: <%d> - Fin de IO", solicitud.PID))
 		if err := NotificarFinIO(globals.SolicitudGuardada.PID, true); err != nil {
@@ -268,6 +273,8 @@ func IniciarServidor() {
 		Addr:    fmt.Sprintf(":%d", globals.ClientConfig.PortIO),
 		Handler: http.DefaultServeMux, // Usa el DefaultServeMux donde ya registraste rutas
 	}
+
+	log.Println("IO iniciado")
 
 	RealizarHandshakeInicial()
 	// Iniciar servidor en una goroutine

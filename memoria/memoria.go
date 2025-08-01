@@ -15,6 +15,8 @@ func main() {
 	}
 	nombreConfig := os.Args[1]
 
+
+
 	// Solicitudes de Kernel
 	http.HandleFunc("/inicializar-proceso", utils.InicializarProceso)
 

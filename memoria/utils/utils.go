@@ -288,7 +288,12 @@ func ObtenerMarcoLibreDeProceso(pid int) (int, error) {
 	globals.MutexMemoriaFisica.Lock()
 	defer globals.MutexMemoriaFisica.Unlock()
 
-	marcos := globals.TablasDeMemoria[pid].MarcosAsignados
+	proceso, ok := globals.TablasDeMemoria[pid]
+	if !ok {
+		return -1, fmt.Errorf("proceso %d no encontrado", pid)
+	}
+	marcos := proceso.MarcosAsignados
+
 
 	for marco, ocupado := range marcos {
 		if !ocupado {
@@ -1404,7 +1409,7 @@ func IniciarServidor(config string) {
 	// Inicializar estructuras dependientes de la config
 	InicializarEstructurasMemoria()
 
-	Logger.Debug("Memoria iniciado ")
+	log.Println("Memoria iniciada")
 	err = http.ListenAndServe(":"+strconv.Itoa(globals.ClientConfig.PortMemory), nil)
 
 	if err != nil {
