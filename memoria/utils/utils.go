@@ -1126,7 +1126,7 @@ func CargarProcesoDesdeSwap(pid int) (int, error) {
 	}
 
 	Logger.Debug("Se escribió en memoria el archivo SWAP")
-	//LimpiarRangoEnArchivo(file, mapaSwap.Base, mapaSwap.Limite)
+	LimpiarRangoEnArchivo(file, mapaSwap.Base, mapaSwap.Limite)
 	LiberarMemoriaSwap(pid)
 
 	Logger.Debug(fmt.Sprintf("Proceso PID %d cargado desde SWAP (fue eliminado del archivo)", pid))
@@ -1253,18 +1253,27 @@ func LiberarMemoriaSwap(pid int) error {
 }
 
 func LimpiarRangoEnArchivo(file *os.File, base int64, limite int64) error {
-	longitud := limite - base
-	// Crear un slice lleno de ceros
-	espacioVacio := make([]byte, longitud)
+	pageSize := int64(globals.ClientConfig.PageSize)
+	lineSize := pageSize + 1
+	cantLineas := (limite - base) / lineSize
 
-	// Posicionarse en el offset base
-	if _, err := file.Seek(base, io.SeekStart); err != nil {
-		return fmt.Errorf("error al posicionarse en archivo: %s", err)
+	// Validación extra por si no es múltiplo exacto
+	if (limite-base)%lineSize != 0 {
+		return fmt.Errorf("el rango no es múltiplo del tamaño de línea (page + \\n)")
 	}
 
-	// Escribir los ceros
-	if _, err := file.Write(espacioVacio); err != nil {
-		return fmt.Errorf("error al sobrescribir el archivo: %s", err)
+	// Generar una línea vacía del mismo largo que la original
+	lineaVacia := strings.Repeat(" ", int(pageSize)) + "\n"
+	contenido := []byte(lineaVacia)
+
+	for i := int64(0); i < cantLineas; i++ {
+		offset := base + i*lineSize
+		if _, err := file.Seek(offset, io.SeekStart); err != nil {
+			return fmt.Errorf("error al posicionarse en archivo: %s", err)
+		}
+		if _, err := file.Write(contenido); err != nil {
+			return fmt.Errorf("error al escribir marco vacío: %s", err)
+		}
 	}
 
 	return nil

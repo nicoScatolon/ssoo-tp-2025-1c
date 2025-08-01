@@ -89,8 +89,20 @@ func SolicitudEjecucionHandler(w http.ResponseWriter, r *http.Request) {
 
 	Logger.Info(fmt.Sprintf("## PID:  <%d> - Inicio de IO - Tiempo: <%d>", solicitud.PID, solicitud.Tiempo))
 
+	done := make(chan struct{})
+
+	go func() {
+		for restante := solicitud.Tiempo; restante > 0; restante -= 100 {
+			fmt.Printf("\r\033[K PID %d - IO en curso... quedan %d ms", solicitud.PID, restante)
+			os.Stdout.Sync() 
+			time.Sleep(100 * time.Millisecond)
+		}
+		fmt.Printf("\r\033[K PID %d - IO en curso... quedan 0 ms\n", solicitud.PID)
+		close(done)
+	}()
+
 	select {
-	case <-time.After(time.Duration(solicitud.Tiempo) * time.Millisecond):
+	case <-done:
 		Logger.Info(fmt.Sprintf("## PID: <%d> - Fin de IO", solicitud.PID))
 		if err := NotificarFinIO(globals.SolicitudGuardada.PID, true); err != nil {
 			Logger.Error("Error notificando fin de IO al Kernel", "error", err)
