@@ -2,6 +2,7 @@ package globals
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,10 +46,10 @@ type ContextoEjecucion struct {
 	PC  int `json:"pc"`
 }
 
-var TERMINADO = false // Indica si el CPU ha terminado su ejecución
+var TERMINADO atomic.Bool // Indica si el CPU ha terminado su ejecución
 var TERMINADOMutex sync.Mutex
 
-var INTERRUPCION = false
+var INTERRUPCION atomic.Bool
 var INTERRUPCIONMutex sync.Mutex
 
 // PID del proceso actualmente en ejecución

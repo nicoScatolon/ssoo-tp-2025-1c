@@ -184,6 +184,9 @@ func ReservarMarcosDeProceso(pid int, tamanio int) ([]int, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error al calcular paginas necesarias: %s", err)
 	}
+	if paginasNecesarias == 0 {
+		return nil, nil // Si no se necesitan paginas, no se reservan
+	}
 
 	marcosLibres := ContarMarcosLibres()
 	if marcosLibres < paginasNecesarias {
@@ -294,7 +297,6 @@ func ObtenerMarcoLibreDeProceso(pid int) (int, error) {
 	}
 	marcos := proceso.MarcosAsignados
 
-
 	for marco, ocupado := range marcos {
 		if !ocupado {
 			// Encontramos un marco libre
@@ -403,7 +405,7 @@ func ObtenerMarcosOrdenadosDeProceso(pid int) ([]globals.OrdenDeSwap, error) {
 	Logger.Debug(fmt.Sprintf("## PID: %d - Marquitos encontrados: %v", pid, marcosOrdenados))
 
 	if len(marcosOrdenados) == 0 {
-		Logger.Warn(fmt.Sprintf("no se encontraron marcos para el proceso con PID %d", pid))
+		Logger.Debug(fmt.Sprintf("el proceso PID %d no tiene marcos asignados", pid))
 		return nil, nil
 	}
 
@@ -438,6 +440,10 @@ func RecorrerTablaRecursivamente(tabla globals.TablaNivel, rutaActual []int) []g
 func CalcularMarcosNecesarios(tamanio int, pageSize int) (int, error) {
 	if tamanio < 0 {
 		return 0, fmt.Errorf("el tamanio del proceso no puede ser menor que 0: %d", tamanio)
+	}
+
+	if tamanio == 0 {
+		return 0, nil // Si el tamanio es 0, no se necesitan marcos
 	}
 
 	if tamanio%pageSize == 0 {
@@ -826,6 +832,8 @@ func FinalizarProceso(w http.ResponseWriter, r *http.Request) {
 	delete(globals.TablasDeMemoria, aviso.Pid)
 	globals.MutexTablasDeMemoria.Unlock()
 
+	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
+
 	Logger.Debug(fmt.Sprintf("Proceso PID %d finalizado correctamente", aviso.Pid))
 
 	metricas := globals.MetricasPorProceso[aviso.Pid]
@@ -894,9 +902,8 @@ func EliminarProcesoDeSwap(pid int) error {
 	return nil
 }
 
-//--------------------------------------------------------
-//===========Memoria Sistema=========================
-
+// --------------------------------------------------------
+// ===========Memoria Sistema=========================
 func LeerInstruccionesProceso(info globals.InfoInstruccionesProceso) error {
 	// Abrir el archivo recibido
 	globals.MutexArchivoInstrucciones.Lock()
@@ -1342,19 +1349,17 @@ func GenerarArchivoMemoryDump(pid int) error {
 			return fmt.Errorf("error al obtener marco %d (indice %d): %w", marco, i, err)
 		}
 
-		contVal := ContenidoValido(contenido)
-		if len(contVal) == 0 {
+		if len(contenido) == 0 {
 			Logger.Debug(fmt.Sprintf("Marco %d (indice %d) está vacío, se omite en dump", marco, i))
 			continue
 		}
 
-		file.WriteString(fmt.Sprintf("Marco %d:\n", marco))
-		if _, err := file.Write(contVal); err != nil {
+		if _, err := file.Write(contenido); err != nil {
 			Logger.Error("Fallo al escribir marco en dump", "marco", marco, "indice", i, "error", err)
 			return fmt.Errorf("error al escribir marco %d (indice %d) en dump: %w", marco, i, err)
 		}
-		file.WriteString("\n")
 	}
+
 	time.Sleep(time.Duration(globals.ClientConfig.MemoryDelay) * time.Millisecond)
 
 	Logger.Debug(fmt.Sprintf("dump generado correctamente para el proceso PID %d", pid))

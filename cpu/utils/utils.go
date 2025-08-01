@@ -211,11 +211,10 @@ func HandleInterrupt(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Error decodificando interrupcion", http.StatusBadRequest)
 		return
 	}
-	globals.Interrupcion <- struct{}{}
-
-	globals.TERMINADOMutex.Lock()
-	globals.TERMINADO = true
-	globals.TERMINADOMutex.Unlock()
+	//globals.TERMINADOMutex.Lock()
+	globals.TERMINADO.Store(true)
+	globals.INTERRUPCION.Store(true)
+	//globals.TERMINADOMutex.Unlock()
 
 	Logger.Info("## Llega interrupcion al puerto Interrupt")
 
@@ -249,6 +248,65 @@ func HandleContinuar(w http.ResponseWriter, r *http.Request) {
 }
 
 // Ciclo de Instruccion
+// func EjecutarProceso(ctx *globals.ContextoEjecucion) {
+// 	globals.ContextoActualPIDMutex.Lock()
+// 	globals.ContextoActualPID = ctx.PID
+// 	defer globals.ContextoActualPIDMutex.Unlock()
+
+// 	Logger.Debug(fmt.Sprintf("Proceso Actual <%d>", globals.ContextoActualPID))
+
+// 	//globals.TERMINADOMutex.Lock()
+// 	// globals.TERMINADO.
+// 	//globals.TERMINADOMutex.Unlock()
+
+// 	//globals.INTERRUPCIONMutex.Lock()
+// 	// globals.INTERRUPCION.Store(false)
+// 	//globals.INTERRUPCIONMutex.Unlock()
+
+// 	for {
+// 		//globals.TERMINADOMutex.Lock()
+// 		// Logger.Debug(fmt.Sprintf("Valor de la varible TERMINADO", globals.TERMINADO))
+// 		if globals.TERMINADO.CompareAndSwap(true, false) {
+// 			// globals.TERMINADO = false
+// 			// globals.TERMINADOMutex.Unlock()
+// 			Logger.Debug(fmt.Sprintf("PID <%d> finalizando", ctx.PID))
+// 			return
+// 		}
+// 		//globals.TERMINADOMutex.Unlock()
+
+// 		Logger.Debug("Antes de obtener instruccion")
+
+// 		instr, err := ObtenerInstruccion(*ctx)
+// 		if err != nil {
+// 			Logger.Error("Error al obtener instruccion", "error", err)
+// 			panic(err)
+// 		}
+// 		// if instr[0] == "IO" {
+// 		// 	globals.TERMINADO = true
+// 		// 	VerificarInterrupcion(instr, ctx)
+
+// 		// }
+// 		// CheckInterrupt
+// 		// globals.INTERRUPCIONMutex.Lock()
+// 		// interrupcion := globals.INTERRUPCION
+// 		// globals.INTERRUPCIONMutex.Unlock()
+
+// 		if globals.INTERRUPCION.CompareAndSwap(true, false) {
+// 			globals.TERMINADO.Store(true)
+// 			GuardarPaginasDeCacheEnMemoria(ctx.PID)
+// 			LimpiarTLB()
+// 			LimpiarCache()
+// 			Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
+// 			NotificarInterruptAlKernel(*ctx, instr, "Replanificacion")
+// 			return
+// 		}
+
+// 		EjecutarInstruccion(instr, ctx)
+
+// 		//go VerificarInterrupcion(instr, ctx)
+
+//		}
+//	}
 func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 	globals.ContextoActualPIDMutex.Lock()
 	globals.ContextoActualPID = ctx.PID
@@ -256,24 +314,22 @@ func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 
 	Logger.Debug(fmt.Sprintf("Proceso Actual <%d>", globals.ContextoActualPID))
 
-	globals.TERMINADOMutex.Lock()
-	globals.TERMINADO = false
-	globals.TERMINADOMutex.Unlock()
+	//globals.TERMINADOMutex.Lock()
+	// globals.TERMINADO.
+	//globals.TERMINADOMutex.Unlock()
 
-	globals.INTERRUPCIONMutex.Lock()
-	globals.INTERRUPCION = false
-	globals.INTERRUPCIONMutex.Unlock()
-
+	//globals.INTERRUPCIONMutex.Lock()
+	// globals.INTERRUPCION.Store(false)
+	//globals.INTERRUPCIONMutex.Unlock()
+	globals.TERMINADO.Store(false)
+	globals.INTERRUPCION.Store(false)
 	for {
-		globals.TERMINADOMutex.Lock()
-		Logger.Debug(fmt.Sprintf("Valor de la varible TERMINADO%t", globals.TERMINADO))
-		if globals.TERMINADO {
-			// globals.TERMINADO = false
-			globals.TERMINADOMutex.Unlock()
+		// Revisión de flags antes de avanzar con la instrucción
+		if globals.TERMINADO.Load() {
 			Logger.Debug(fmt.Sprintf("PID <%d> finalizando", ctx.PID))
+
 			return
 		}
-		globals.TERMINADOMutex.Unlock()
 
 		Logger.Debug("Antes de obtener instruccion")
 
@@ -282,27 +338,18 @@ func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 			Logger.Error("Error al obtener instruccion", "error", err)
 			panic(err)
 		}
-		// if instr[0] == "IO" {
-		// 	globals.TERMINADO = true
-		// 	VerificarInterrupcion(instr, ctx)
 
-		// }
-		// CheckInterrupt
-		globals.INTERRUPCIONMutex.Lock()
-		interrupcion := globals.INTERRUPCION
-		globals.INTERRUPCIONMutex.Unlock()
-		if interrupcion {
-			globals.TERMINADO = true
+		EjecutarInstruccion(instr, ctx)
+
+		if globals.INTERRUPCION.Load() {
+			globals.TERMINADO.Store(true)
+			NotificarInterruptAlKernel(*ctx, instr, "Replanificacion")
 			GuardarPaginasDeCacheEnMemoria(ctx.PID)
 			LimpiarTLB()
 			LimpiarCache()
-			Logger.Debug("Proceso interrumpido", "pid", ctx.PID)
-			NotificarInterruptAlKernel(*ctx, instr, "Replanificacion")
+			Logger.Debug("Proceso interrumpido (post-instrucción)", "pid", ctx.PID)
 			return
 		}
-		//VerificarInterrupcion(instr, ctx)
-		// VerificarInterrupcion(instr, ctx)
-		EjecutarInstruccion(instr, ctx)
 	}
 }
 
@@ -612,10 +659,8 @@ func EnviarSyscallBloqueante(ctx *globals.ContextoEjecucion, instr []string) err
 	resultado := <-canal
 	Logger.Debug(fmt.Sprintf("Valor esperado de kernel:%v", resultado.FinDeProceso))
 	if resultado.FinDeProceso {
-		globals.TERMINADOMutex.Lock()
-		globals.TERMINADO = true
-		globals.TERMINADOMutex.Unlock()
-		Logger.Debug(fmt.Sprintf("Valor terminado%v: ", globals.TERMINADO))
+		globals.TERMINADO.Store(true)
+		//Logger.Debug(fmt.Sprintf("Valor terminado%v: ", globals.TERMINADO))
 
 	}
 
@@ -685,9 +730,9 @@ func EnviarSyscallNoBloqueante(ctx *globals.ContextoEjecucion, instr []string) e
 		Logger.Error("Error enviando syscall al Kernel", "error", err)
 		return fmt.Errorf("error al enviar syscall al kernel: %w", err)
 	}
-	globals.TERMINADOMutex.Lock()
-	globals.TERMINADO = true
-	globals.TERMINADOMutex.Unlock()
+	//globals.TERMINADOMutex.Lock()
+	globals.TERMINADO.Store(true)
+	//globals.TERMINADOMutex.Unlock()
 
 	defer resp.Body.Close()
 	return nil
@@ -708,6 +753,7 @@ func TraducirMotivoSyscall(tipo string) string {
 	}
 }
 
+// instr deprecarted
 func NotificarInterruptAlKernel(ctx globals.ContextoEjecucion, instr []string, motivo string) {
 	body := map[string]interface{}{
 		"pid":    ctx.PID,
