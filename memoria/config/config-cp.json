@@ -7,8 +7,8 @@
   "number_of_levels": 2,
   "memory_delay": 500,
   "swap_delay": 15000,
-  "swapfile_path": "/home/utnso/swapfile.bin",
-  "dump_path": "/home/utnso/dump_files/",
-  "script_path": "/home/utnso/scripts/",
+  "swapfile_path": "/home/german/Documents/UTN/2do/Sistemas_Operativos_UTN/swap/swapFile.bin",
+  "dump_path": "/home/german/Documents/UTN/2do/Sistemas_Operativos_UTN/dump_files",
+  "script_path": "/home/german/Documents/UTN/2do/Sistemas_Operativos_UTN/revenge-of-the-cth-pruebas-main/",
   "log_level": "INFO"
 }

@@ -290,7 +290,7 @@ func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 
 		// CheckInterrupt
 		if globals.INTERRUPCION {
-			// GuardarPaginasDeCacheEnMemoria(ctx.PID)
+			GuardarPaginasDeCacheEnMemoria(ctx.PID)
 			LimpiarTLB()
 			LimpiarCache()
 			Logger.Debug("Proceso interrumpido", "pid", ctx.PID)

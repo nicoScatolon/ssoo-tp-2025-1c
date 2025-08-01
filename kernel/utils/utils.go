@@ -586,8 +586,9 @@ func PlanificarCPConSJF() {
 			for {
 				if !HayCPULibre() {
 					Logger.Debug("No hay mas CPU libres, esperando...")
-					<-CpuLibreChan
-					Logger.Debug("CpuLibreChan habilitado")
+					// <-CpuLibreChan
+					// Logger.Debug("CpuLibreChan habilitado")
+					break
 				}
 				// Busca el proceso con menor estimación en la cola READY
 				proceso := ColasEstados[ESTADO_READY].DesencolarConMenorEstimacion()
@@ -728,43 +729,46 @@ func EsperarResultadoCPU(proceso *Proceso) {
 	}
 }
 func EvaluarDesalojo() {
-	menorReady := ColasEstados[ESTADO_READY].ObtenerMenorEstimacion()
-	mayorExec := ColasEstados[ESTADO_EXECUTE].ObtenerMayorEstimacion()
-	if menorReady.Pcb.Estimacion < mayorExec.Pcb.Estimacion {
-		procesoADesalojar := ColasEstados[ESTADO_EXECUTE].BuscarYRemover(mayorExec.Pcb.Pid)
-		if procesoADesalojar == nil {
-			Logger.Warn(fmt.Sprintf("No se encontro al proceso PID: %d en EXECUTE", mayorExec.Pcb.Pid))
-			return
+		menorReady := ColasEstados[ESTADO_READY].ObtenerMenorEstimacion()
+		mayorExec := ColasEstados[ESTADO_EXECUTE].ObtenerMayorEstimacion()
+		if menorReady.Pcb.Estimacion < mayorExec.Pcb.Estimacion {
+			CpuA := ObtenerCpuConPID(mayorExec.Pcb.Pid)
+			if !CheckInterrut(CpuA, mayorExec.Pcb.Pid) {
+				Logger.Error("Error al desalojar un proceso")
+			}
+			procesoADesalojar := ColasEstados[ESTADO_EXECUTE].BuscarYRemover(mayorExec.Pcb.Pid)
+			if procesoADesalojar == nil {
+				Logger.Warn(fmt.Sprintf("No se encontro al proceso PID: %d en EXECUTE", mayorExec.Pcb.Pid))
+				
+			}
+
+			duracionE := time.Since(procesoADesalojar.Pcb.TiempoEntradaEstado)
+			ActualizarMetricas(&procesoADesalojar.Pcb, ESTADO_EXECUTE, int(duracionE.Milliseconds()))
+			ColasEstados[ESTADO_READY].Encolar(procesoADesalojar)
+
+			procesoAEjecutar := ColasEstados[ESTADO_READY].BuscarYRemover(menorReady.Pcb.Pid)
+			duracionR := time.Since(procesoAEjecutar.Pcb.TiempoEntradaEstado)
+			ActualizarMetricas(&procesoAEjecutar.Pcb, ESTADO_READY, int(duracionR.Milliseconds()))
+			Logger.Info(fmt.Sprintf("## (<PID %d) - Desalojado por algoritmo SRT", procesoADesalojar.Pcb.Pid))
+			Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado <EXECUTE> al estado <READY>", procesoADesalojar.Pcb.Pid))
+			Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado <READY> al estado <EXECUTE>", procesoAEjecutar.Pcb.Pid))
+			ColasEstados[ESTADO_EXECUTE].Encolar(procesoAEjecutar)
+
+			select {
+			case ReadyChan <- struct{}{}:
+				Logger.Debug("Se informo que hay un proceso nuevo en READY")
+			default:
+				Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
+			}
+			Cpu := AsignarCPU(CpuA.ID, procesoAEjecutar.Pcb.Pid)
+			EnviarADispatch(Cpu, procesoAEjecutar.Pcb.Pid, procesoAEjecutar.Pcb.Pc)
+			Logger.Debug(fmt.Sprintf("PID <%d> mandado a la CPU <%s> por replanificacion de SRT", procesoAEjecutar.Pcb.Pid, Cpu.ID))
+			gestorRespuestas.Registrar(procesoAEjecutar.Pcb.Pid)
+			go EsperarResultadoCPU(procesoAEjecutar)
+
 		}
-		CpuA := ObtenerCpuConPID(mayorExec.Pcb.Pid)
-		CheckInterrut(CpuA, mayorExec.Pcb.Pid)
-
-		duracionE := time.Since(procesoADesalojar.Pcb.TiempoEntradaEstado)
-		ActualizarMetricas(&procesoADesalojar.Pcb, ESTADO_EXECUTE, int(duracionE.Milliseconds()))
-		ColasEstados[ESTADO_READY].Encolar(procesoADesalojar)
-
-		procesoAEjecutar := ColasEstados[ESTADO_READY].BuscarYRemover(menorReady.Pcb.Pid)
-		duracionR := time.Since(procesoAEjecutar.Pcb.TiempoEntradaEstado)
-		ActualizarMetricas(&procesoAEjecutar.Pcb, ESTADO_READY, int(duracionR.Milliseconds()))
-		Logger.Info(fmt.Sprintf("## (<PID %d) - Desalojado por algoritmo SRT", procesoADesalojar.Pcb.Pid))
-		Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado <EXECUTE> al estado <READY>", procesoADesalojar.Pcb.Pid))
-		Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado <READY> al estado <EXECUTE>", procesoAEjecutar.Pcb.Pid))
-		ColasEstados[ESTADO_EXECUTE].Encolar(procesoAEjecutar)
-
-		select {
-		case ReadyChan <- struct{}{}:
-			Logger.Debug("Se informo que hay un proceso nuevo en READY")
-		default:
-			Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
-		}
-		Cpu := AsignarCPU(CpuA.ID, procesoAEjecutar.Pcb.Pid)
-		EnviarADispatch(Cpu, procesoAEjecutar.Pcb.Pid, procesoAEjecutar.Pcb.Pc)
-		Logger.Debug(fmt.Sprintf("PID <%d> mandado a la CPU <%s> por replanificacion de SRT", procesoAEjecutar.Pcb.Pid, Cpu.ID))
-		gestorRespuestas.Registrar(procesoAEjecutar.Pcb.Pid)
-		go EsperarResultadoCPU(procesoAEjecutar)
-
 	}
-}
+
 func ProcesarResultadoCPU(resultado ResultadoCPU) {
 	Cpu := ObtenerCpuConPID(resultado.Pid)
 	switch resultado.Motivo {
@@ -1488,7 +1492,7 @@ func EnviarADispatch(cpu *CPU, pid int, pc int) {
 	defer resp.Body.Close()
 	Logger.Debug(fmt.Sprintf("Proceso %d enviado a CPU %s", pid, cpu.ID))
 }
-func CheckInterrut(cpu *CPU, pid int) {
+func CheckInterrut(cpu *CPU, pid int) bool {
 	body, _ := json.Marshal(map[string]int{
 		"pid": pid,
 	})
@@ -1496,10 +1500,15 @@ func CheckInterrut(cpu *CPU, pid int) {
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
 	if err != nil {
 		Logger.Error(fmt.Sprintf("Error al interrupcion del proceso a CPU %s: %s", cpu.ID, err))
-		return
+		return false
+	}
+	if resp.StatusCode != http.StatusOK {
+		Logger.Error("Error al desalojar proceso")
+		return false
 	}
 	defer resp.Body.Close()
 	Logger.Debug(fmt.Sprintf("Interrumpicion del proceso %d enviado a CPU %s", pid, cpu.ID))
+	return true
 }
 
 func EnviarAContinuarCPU(cpu *CPU, pid int, findeproceso bool) {
@@ -1747,11 +1756,11 @@ func IO(nombreIO string, duracionMs int) {
 		Logger.Debug(fmt.Sprintf("Esperando respuesta de IO para PID <%d>", procesoIO.Pid))
 		go ManejarRespuestaIO()
 		EnviarPedidoIO(io, procesoIO.Pid, procesoIO.Duracion)
-
 	} else {
 		Logger.Debug(fmt.Sprintf("IO <%s> ocupado. Bloqueando proceso en la cola de IO <%s>.", nombreIO, nombreIO))
 		AgregarABloqueados(procesoIO)
 	}
+
 }
 
 func ValidarDispositivoIO(nombreIO string, pid int) bool {

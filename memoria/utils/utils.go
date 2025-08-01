@@ -869,6 +869,7 @@ func EliminarProcesoDeSwap(pid int) error {
 	globals.MutexArchivoSwap.Lock()
 	defer globals.MutexArchivoSwap.Unlock()
 
+
 	path := globals.ClientConfig.SwapfilePath
 
 	file, err := os.OpenFile(path, os.O_RDWR, 0666)
@@ -887,15 +888,14 @@ func EliminarProcesoDeSwap(pid int) error {
 		return fmt.Errorf("error al posicionarse en SWAP: %s", err)
 	}
 
-	/*
-		if err := LimpiarRangoEnArchivo(file, mapaSwap.Base, mapaSwap.Limite); err != nil {
-			return err
-		}
-
-	*/
 	if err := LiberarMemoriaSwap(pid); err != nil {
 		return err
 	}
+	
+	if err := LimpiarRangoEnArchivo(file, mapaSwap.Base, mapaSwap.Limite); err != nil {
+			return err
+	}
+	
 	return nil
 }
 
@@ -993,7 +993,7 @@ func GuardarProcesoEnSwap(pid int) error {
 	}
 
 	// Abrir o crear el archivo SWAP
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0666)
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0666)
 	if err != nil {
 		return fmt.Errorf("error al abrir archivo SWAP: %s", err)
 	}
@@ -1171,7 +1171,7 @@ func LeerProcesoDesdeSWAP(file *os.File, base int64, limite int64) ([]byte, erro
 		}
 
 		if len(linea) != tamPagina {
-			return nil, fmt.Errorf("línea con tamaño incorrecto: se esperaban %d bytes pero se leyeron %d", tamPagina, len(linea))
+			return nil, fmt.Errorf("linea con tamaño incorrecto: se esperaban %d bytes pero se leyeron %d", tamPagina, len(linea))
 		}
 
 		datosProceso = append(datosProceso, linea...)
@@ -1250,9 +1250,6 @@ func BuscarEntradaPorRuta(tabla globals.TablaNivel, ruta []int) (*globals.Entrad
 }
 
 func LiberarMemoriaSwap(pid int) error {
-	//globals.MutexArchivoSwap.Lock()
-	//defer globals.MutexArchivoSwap.Unlock()
-
 	proc, ok := globals.ProcesosEnSwap[pid]
 	if !ok {
 		return fmt.Errorf("proceso PID %d no encontrado en SWAP", pid)

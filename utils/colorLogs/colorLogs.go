@@ -16,7 +16,7 @@ const (
 	Red    = "\033[31m"
 	Green  = "\033[32m"
 	Yellow = "\033[33m"
-	Blue   = "\033[34m"
+	Blue   = "\033[94m"
 	Violet = "\033[38;5;141m"
 )
 
