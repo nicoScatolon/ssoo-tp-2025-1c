@@ -1,41 +1,53 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 
 	"github.com/sisoputnfrba/tp-golang/io/globals"
 	"github.com/sisoputnfrba/tp-golang/io/utils"
-	"github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
 func main() {
-	utils.ConfigurarLogger()
-	globals.ClientConfig = &globals.Config{}
-	err := connectionUtils.IniciarConfiguracion("configsIO/config.json", globals.ClientConfig)
-	if err != nil {
-		log.Fatalf("No se pudo cargar la configuración: %s", err.Error())
-	}
-	puerto := globals.ClientConfig.PortIO
-	
 	// Verificar que se haya pasado el nombre de la interfaz IO como argumento
 	if len(os.Args) < 2 {
 		log.Fatalln("Debe indicar un nombre para la interfaz IO.")
 	}
-	nombreIO := os.Args[1]
-	
-	log.Println("IO iniciado")
+	globals.NombreIO = os.Args[1]
 
-	// Crear un nuevo mux (multiplexer HTTP) para manejar las rutas
-	mux := http.NewServeMux()
+	var puertoStr string
+	var puerto int
+	var err error
 
-	// Registrar la función para manejar la ruta "/mensaje"
-	mux.HandleFunc("/mensaje", utils.RecibirMensaje)
+	// Verificar si se paso el segundo argumento (puerto) o usar valor por defecto
+	if len(os.Args) > 2 {
+		puertoStr = os.Args[2]
+	}
 
-	log.Printf("IO escuchando en puerto: %d", puerto)
+	err = utils.IniciarConfiguracion()
+	if err != nil {
+		log.Fatalf("No se pudo cargar la configuracion: %s", err)
+	}
 
-	utils.LevantarServidorHTTP(puerto, mux)
+	if puertoStr != "" {
+		puerto, err = strconv.Atoi(puertoStr)
+		if err != nil {
+			log.Fatalf("El puerto debe ser un numero entero valido. Valor recibido: %s", puertoStr)
+		}
+		if puerto < 1024 || puerto > 65535 {
+			log.Fatalf("Puerto fuera de rango permitido (1024 - 65535). Valor recibido: %d", puerto)
+		}
+		globals.ClientConfig.PortIO = puerto
+	} else {
+		puerto = globals.ClientConfig.PortIO
+		log.Println(fmt.Sprintf("Advertencia: No se envio segundo parametro, se usara el puerto por defecto: %d.", puerto))
+	}
 
-	utils.RealizarHandshake(nombreIO)
+	// Registrar la funcion para manejar la ruta "/solicitar-io"
+	http.HandleFunc("/solicitar-io", utils.SolicitudEjecucionHandler)
+	utils.ConfigurarLogger("io", globals.NombreIO, globals.ClientConfig.LogLevel)
+	utils.IniciarServidor()
 }

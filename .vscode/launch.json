@@ -1,0 +1,16 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+      
+      {
+        "name": "Debug Kernel",
+        "type": "go",
+        "request": "launch",
+        "mode": "debug",
+        "program": "${workspaceFolder}/kernel", // o la ruta a tu main.go
+        "args": ["Nico.txt", "100"], // los argumentos que le pasás a main
+        "env": {},
+        "showLog": true
+      }
+    ]
+  }

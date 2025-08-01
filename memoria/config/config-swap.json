@@ -1,0 +1,14 @@
+{
+  "ip_memory": "127.0.0.1",
+  "port_memory": 8002,
+  "memory_size": 512,
+  "page_size": 32,
+  "entries_per_page": 32,
+  "number_of_levels": 1,
+  "memory_delay": 500,
+  "swap_delay": 2500,
+  "swapfile_path": "/home/utnso/swapfile.bin",
+  "dump_path": "/home/utnso/dump_files/",
+  "script_path": "/home/utnso/revenge-of-the-cth-pruebas/",
+  "log_level": "INFO"
+}

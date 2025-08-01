@@ -1,35 +1,51 @@
 package main
 
 import (
-
-	// "net/http"
-	// "strconv"
 	"log"
-	//"fmt"
-	//"os"
-	"github.com/sisoputnfrba/tp-golang/kernel/globals"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime/pprof"
+	"syscall"
+
 	"github.com/sisoputnfrba/tp-golang/kernel/utils"
-	connectionUtils "github.com/sisoputnfrba/tp-golang/utils/connectionUtils"
 )
 
 func main() {
-
-	globals.ClientConfig = &globals.Config{}
-	err := connectionUtils.IniciarConfiguracion("configKernel/config.json", globals.ClientConfig)
-
-	if err != nil {
-		log.Fatalf("No se pudo cargar la configuración: %s", err.Error())
+	// Verificar que se haya pasado el nombre del config como argumento
+	if len(os.Args) < 4 {
+		log.Fatalln("Debe indicar un archivo Config. Opciones: (cp/mp-lp/swap/cache/tlb/estabilidad)")
 	}
+	nombreConfig := os.Args[3]
 
-	utils.ConfigurarLogger()
-	utils.InitColas()
-	utils.IniciarServidor()
+	// Crear archivo del perfil
+	f, err := os.Create("cpu.prof")
+	if err != nil {
+		log.Println("could not create CPU profile:", err)
+		return
+	}
+	pprof.StartCPUProfile(f)
 
-	go utils.InicializarLargoPlazo()
-	go utils.InicializarCortoPlazo()
+	// Capturar señal de interrupción para detener el profiling
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 
-	utils.INIT_PROC("Pepe", 100)
+	go func() {
+		<-c
+		log.Println("Señal recibida, deteniendo CPU profile...")
+		pprof.StopCPUProfile()
+		f.Close()
+		os.Exit(0) // Salir limpio
+	}()
 
-	//utils.ProcesoInicial()
-	select {}
+	// IO
+	http.HandleFunc("/registrar-io", utils.RecibirHandshakeIo)
+	http.HandleFunc("/respuesta-io", utils.RespuestaIO)
+
+	// CPU
+	http.HandleFunc("/handshake-cpu", utils.RecibirHandshakeCPU)
+	http.HandleFunc("/resultado-cpu", utils.HandlerDeRespuestaCPU)
+
+	utils.IniciarServidor(nombreConfig)
+
 }
