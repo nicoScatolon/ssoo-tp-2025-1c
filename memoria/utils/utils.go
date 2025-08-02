@@ -771,6 +771,9 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error al cargar desde SWAP", http.StatusInternalServerError)
 		return
 	}
+	// if marcosAsignados == 0 {
+	// 	marcosAsignados = len(globals.InfoProcesoSWAP[pid].OrdenDeSwap)
+	// }
 	Logger.Debug("Cargo el proceos de swap")
 	time.Sleep(time.Duration(globals.ClientConfig.SwapDelay) * time.Millisecond)
 
@@ -1050,11 +1053,6 @@ func EscribirMarcosEnOrden(file *os.File, pid int) ([]globals.OrdenDeSwap, error
 			return nil, fmt.Errorf("error al obtener contenido del marco %d (indice %d): %w", ordenMarco.Marco, i, err)
 		}
 
-		if len(contenidoMarco) < tamPagina {
-			relleno := make([]byte, tamPagina-len(contenidoMarco))
-			contenidoMarco = append(contenidoMarco, relleno...)
-		}
-
 		if len(contenidoMarco) != tamPagina {
 			return nil, fmt.Errorf("contenido final del marco no tiene tamaño %d: tiene %d", tamPagina, len(contenidoMarco))
 		}
@@ -1154,23 +1152,19 @@ func CargarProcesoDesdeSwap(pid int) (int, error) {
 	return len(marcos), nil
 }
 
-func LeerProcesoDesdeSWAP(file *os.File, base int64, limite int64) ([]byte, error) {
+func LeerProcesoDesdeSWAP(file *os.File, base, limite int) ([]byte, error) {
 	tamano := limite - base
-	if tamano < 0 {
-		return nil, fmt.Errorf("rango invalido: base=%d, limite=%d", base, limite)
-	}
+	buffer := make([]byte, tamano)
 
-	if _, err := file.Seek(base, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("error al posicionarse en el archivo SWAP: %w", err)
-	}
-
-	datos := make([]byte, tamano)
-	n, err := io.ReadFull(file, datos)
+	n, err := io.ReadFull(file, buffer)
 	if err != nil {
-		return nil, fmt.Errorf("error al leer desde SWAP: se esperaban %d bytes, se leyeron %d: %w", tamano, n, err)
+		return nil, fmt.Errorf("error al leer %d bytes desde SWAP: %w", tamano, err)
+	}
+	if n != tamano {
+		return nil, fmt.Errorf("se esperaban %d bytes pero se leyeron %d", tamano, n)
 	}
 
-	return datos, nil
+	return buffer, nil
 }
 
 func RecorrerYEscribirMarcosOrdenados(pid int, marcos []int, contenido []byte, ordenMarcos []globals.OrdenDeSwap) error {
