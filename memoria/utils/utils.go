@@ -1049,6 +1049,11 @@ func EscribirMarcosEnOrden(file *os.File, pid int) ([]globals.OrdenDeSwap, error
 			return nil, fmt.Errorf("error al obtener contenido del marco %d (indice %d): %w", ordenMarco.Marco, i, err)
 		}
 
+		if len(contenidoMarco) < globals.ClientConfig.PageSize {
+			relleno := make([]byte, globals.ClientConfig.PageSize-len(contenidoMarco))
+			contenidoMarco = append(contenidoMarco, relleno...)
+		}
+
 		if _, err := file.Write(contenidoMarco); err != nil {
 			return nil, fmt.Errorf("error al escribir marco %d (indice %d) en SWAP: %w", ordenMarco.Marco, i, err)
 		}
