@@ -1154,13 +1154,35 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool, offse
 		return nil
 	}
 
-	Logger.Debug(fmt.Sprintf("Pagina: %d no esta en cache", pagina))
 	nuevaEntrada := &globals.EntradaCache{
 		Contenido:  make([]byte, globals.ConfigCPU.PageSize),
 		Modificado: modificado,
 		Uso:        true,
 	}
-	copy(nuevaEntrada.Contenido, contenido)
+	paginaVieja := ExisteEnMemoria(pid, pagina, offset)
+
+	if paginaVieja == nil {
+		Logger.Debug(fmt.Sprintf("Pagina: %d no esta en cache", pagina))
+
+		copy(nuevaEntrada.Contenido, contenido)
+
+	} else {
+		// La página existe en memoria, usar su contenido y aplicar el nuevoContenido desde offset
+		copy(nuevaEntrada.Contenido, paginaVieja) // copio lo que ya tiene la memoria
+
+		if offset < 0 || offset+len(contenido) > globals.ConfigCPU.PageSize {
+			Logger.Error("Offset o contenido fuera de rango al actualizar desde memoria", "offset", offset, "len", len(contenido))
+			return fmt.Errorf("offset inválido o contenido excede el tamaño de página")
+		}
+
+		for i := 0; i < len(contenido); i++ {
+			nuevaEntrada.Contenido[offset+i] = contenido[i]
+		}
+
+		nuevaEntrada.Modificado = true
+		nuevaEntrada.Uso = true
+
+	}
 
 	Logger.Debug(fmt.Sprintf("Agregando a cache - Pagina: %d - Contenido: %s - Puntero: %p", pagina, contenido, nuevaEntrada))
 	if len(globals.Cache) < globals.ConfigCPU.CacheEntries {
@@ -1196,6 +1218,22 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool, offse
 	return nil
 }
 
+func ExisteEnMemoria(pid int, pagina int, offset int) []byte {
+	marco, offset, err := TraducirDireccion(pid, pagina, 0)
+	if err != nil {
+		Logger.Error("Error traduciendo direccion para agregar a cache", "pagina", pagina, "error", err)
+		return nil
+
+	}
+	paginaVieja, err := PedirPaginaCompleta(pid, marco, offset)
+	if err != nil {
+		Logger.Error("Error pidiendo pagina completa para agregar a cache", "pagina", pagina, "error", err)
+		return nil
+	}
+
+	return paginaVieja
+
+}
 func ExisteEnCache(pagina int) bool {
 	if globals.Cache[pagina] != nil {
 		return true
@@ -1225,8 +1263,6 @@ func ActualizarPaginaEnCache(pagina int, offset int, nuevoContenido []byte) erro
 	globals.Cache[pagina].Uso = true
 	//entrada.Modificado = true
 	//entrada.Uso = true
-
-	Logger.Debug("Pagina actualizada en cache", "pagina", pagina, "offset", offset, "contenido", string(nuevoContenido))
 
 	return nil
 }
