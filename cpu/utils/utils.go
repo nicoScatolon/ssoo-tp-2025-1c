@@ -1183,7 +1183,7 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool, offse
 
 		copy(nuevaEntrada.Contenido[offset:], contenido)
 
-		nuevaEntrada.Modificado = true
+		nuevaEntrada.Modificado = modificado
 		nuevaEntrada.Uso = true
 
 	}
