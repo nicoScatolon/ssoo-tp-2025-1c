@@ -134,8 +134,8 @@ var (
 	ReadyChan    = make(chan struct{}, 10) // Canal para avisar que hay proceso READY
 )
 var (
-	ProcesoABlocked = make(chan int, 10) // PID de procesos que pasan a BLOCKED
-	FinDeIO         = make(chan int)     // PID de procesos que finalizan IO
+	ProcesoABlocked = make(chan int, 100) // PID de procesos que pasan a BLOCKED
+	FinDeIO         = make(chan int)      // PID de procesos que finalizan IO
 	IODisponible    = make(chan MensajeIO)
 	NuevaIO         = make(chan MensajeIO)
 )
@@ -153,7 +153,7 @@ var ColaIO = ColaPID{}
 var Logger *slog.Logger
 var ColaBloqueados []*ProcesoIo
 var mutexBloqueados sync.Mutex
-var ContinuarDesalojo = make(chan struct{}, 10)
+var ContinuarDesalojo = make(chan struct{}, 100)
 
 // ---------------Inicializar---------------
 
@@ -970,6 +970,9 @@ func PlanificarMedianoPlazo() {
 
 			Logger.Debug(fmt.Sprintf("PID <%d> informo Fin de DUMP", pid))
 			proceso := ColasEstados[ESTADO_BLOCKED].BuscarYRemover(pid)
+			if proceso == nil {
+				return
+			}
 			duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
 			ActualizarMetricas(&proceso.Pcb, ESTADO_BLOCKED, int(duracion.Milliseconds()))
 			Logger.Debug(fmt.Sprintf("PID <%d> encontrado en BLOCKED", pid))
