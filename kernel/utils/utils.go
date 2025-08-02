@@ -999,11 +999,6 @@ func IniciarTimerSuspension(pid int) {
 	// Verificamos si sigue en BLOCKED
 	proceso := ColasEstados[ESTADO_BLOCKED].BuscarYRemover(pid)
 	if proceso != nil {
-		duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
-		ActualizarMetricas(&proceso.Pcb, ESTADO_BLOCKED, int(duracion.Milliseconds()))
-
-		ColasEstados[ESTADO_SUSP_BLOCKED].Encolar(proceso)
-		Logger.Info(fmt.Sprintf("## (<PID%d>) Pasa del estado <BLOCKED> al estado <SUSP_BLOCKED>", proceso.Pcb.Pid))
 
 		NotificarMemoriaSuspender(proceso.Pcb.Pid)
 
@@ -1012,6 +1007,13 @@ func IniciarTimerSuspension(pid int) {
 			Logger.Debug("Se notifico que hay mas espacio disponible")
 		default:
 		}
+
+		duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
+		ActualizarMetricas(&proceso.Pcb, ESTADO_BLOCKED, int(duracion.Milliseconds()))
+
+		ColasEstados[ESTADO_SUSP_BLOCKED].Encolar(proceso)
+
+		Logger.Info(fmt.Sprintf("## (<PID%d>) Pasa del estado <BLOCKED> al estado <SUSP_BLOCKED>", proceso.Pcb.Pid))
 	} else {
 		// No está en BLOCKED → ya terminó IO antes del timeout
 		Logger.Debug(fmt.Sprintf("## (<PID:%d>) Timer cancelado, proceso ya no esta en BLOCKED", pid))
