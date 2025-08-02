@@ -502,7 +502,7 @@ func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int,
 				return
 			}
 
-			contenido, err := PedirPaginaCompleta(ctx.PID, marco, offset)
+			contenido, err := PedirPaginaCompleta(ctx.PID, marco, 0)
 			if err != nil {
 				Logger.Error("Error leyendo memoria ", "error", err)
 				return
@@ -512,6 +512,7 @@ func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int,
 			if err != nil {
 				Logger.Error("Error al agregar a la cache", "error", err)
 			}
+			contenido, _ = LeerPaginaEnCache(ctx.PID, pagina, base, tamanio)
 		}
 
 	} else {
