@@ -134,7 +134,7 @@ var (
 	ReadyChan    = make(chan struct{}, 10) // Canal para avisar que hay proceso READY
 )
 var (
-	ProcesoABlocked = make(chan int, 50) // PID de procesos que pasan a BLOCKED
+	ProcesoABlocked = make(chan int, 10) // PID de procesos que pasan a BLOCKED
 	FinDeIO         = make(chan int)     // PID de procesos que finalizan IO
 	IODisponible    = make(chan MensajeIO)
 	NuevaIO         = make(chan MensajeIO)
@@ -153,7 +153,7 @@ var ColaIO = ColaPID{}
 var Logger *slog.Logger
 var ColaBloqueados []*ProcesoIo
 var mutexBloqueados sync.Mutex
-var ContinuarDesalojo = make(chan struct{}, 100)
+var ContinuarDesalojo = make(chan struct{}, 10)
 
 // ---------------Inicializar---------------
 

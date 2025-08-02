@@ -229,7 +229,7 @@ func LiberarMarcos(marcos []int) error {
 			return fmt.Errorf("marco fuera de rango: %d", m)
 		}
 		if !globals.BitmapMarcos[m] {
-			Logger.Warn(fmt.Sprintf("el marco %d ya estaba libre", m))
+			Logger.Debug(fmt.Sprintf("el marco %d ya estaba libre", m))
 		}
 		Logger.Debug(fmt.Sprintf("Liberando marco %d", m))
 		globals.BitmapMarcos[m] = false
@@ -468,8 +468,7 @@ func LeerDireccionFisica(w http.ResponseWriter, r *http.Request) {
 
 	globals.MutexTablasDeMemoria.RLock()
 	if !globals.TablasDeMemoria[peticion.Pid].MarcosAsignados[peticion.Marco] {
-		Logger.Error(fmt.Sprintf("error marco no corresponde al proceso %d", peticion.Pid))
-		http.Error(w, "marco no corresponde al PID", http.StatusInternalServerError)
+		Logger.Debug(fmt.Sprintf("error marco no corresponde al proceso %d", peticion.Pid))
 		return
 	}
 	globals.MutexTablasDeMemoria.RUnlock()
