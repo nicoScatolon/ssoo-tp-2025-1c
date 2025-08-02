@@ -989,6 +989,9 @@ func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request) {
 
 // Guardar un proceso suspendido en SWAP
 func GuardarProcesoEnSwap(pid int) error {
+	globals.MutexArchivoSwap.Lock()
+	defer globals.MutexArchivoSwap.Unlock()
+
 	path := globals.ClientConfig.SwapfilePath
 
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
@@ -1032,8 +1035,6 @@ func GuardarProcesoEnSwap(pid int) error {
 }
 
 func ProcesoYaExisteEnSwap(pid int) bool {
-	globals.MutexArchivoSwap.Lock()
-	defer globals.MutexArchivoSwap.Unlock()
 	_, existe := globals.ProcesosEnSwap[pid]
 	return existe
 }
@@ -1087,9 +1088,6 @@ func EscribirMarcosEnOrden(file *os.File, pid int) ([]globals.OrdenDeSwap, error
 }
 
 func GuardarEnMapaDeSwap(pid int, base int64, limite int64, orden []globals.OrdenDeSwap) {
-	globals.MutexArchivoSwap.Lock()
-	defer globals.MutexArchivoSwap.Unlock()
-
 	globals.ProcesosEnSwap[pid] = &globals.InfoProcesoSWAP{
 		Pid:    pid,
 		Base:   base,

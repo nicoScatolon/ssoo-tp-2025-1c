@@ -238,9 +238,9 @@ func InicializarLargoPlazo() {
 
 	switch ConfigKernel.ReadyIngressAlgorithm {
 	case "FIFO":
-		go PlanificarLPConFIFO()
+		PlanificarLPConFIFO()
 	case "PMCP":
-		go PlanificarLPConPMCP()
+		PlanificarLPConPMCP()
 	default:
 		Logger.Error(fmt.Sprintf("Algoritmo de planificacion no valido: %s", ConfigKernel.ReadyIngressAlgorithm))
 		panic("Error fatal: algoritmo de planificacion invalido")
@@ -256,11 +256,11 @@ func InicializarCortoPlazo() {
 
 	switch ConfigKernel.SchedulerAlgorithm {
 	case "FIFO":
-		go PlanificarCPConFIFO()
+		PlanificarCPConFIFO()
 	case "SJF":
-		go PlanificarCPConSJF()
+		PlanificarCPConSJF()
 	case "SRT":
-		go PlanificarCPConSRT()
+		PlanificarCPConSRT()
 	default:
 		Logger.Error(fmt.Sprintf("Algoritmo de planificacion no valido: %s", ConfigKernel.ReadyIngressAlgorithm))
 		panic("Error fatal: algoritmo de planificacion invalido")
@@ -296,7 +296,7 @@ func ProcesoInicial() {
 	case NotificarLargoPlazo <- struct{}{}:
 		Logger.Debug("Se informo al planificador que hay un proceso nuevo en NEW")
 	default:
-		Logger.Warn("No se informo al planificador que hay un proceso nuevo en NEW ya que no era necesario")
+		//Logger.Warn("No se informo al planificador que hay un proceso nuevo en NEW ya que no era necesario")
 	}
 }
 func CrearProceso(path string, tamanio int) *Proceso {
@@ -402,7 +402,7 @@ func PlanificarLPConFIFO() {
 							case ReadyChan <- struct{}{}:
 								Logger.Debug("Se informo que hay un proceso nuevo en READY")
 							default:
-								Logger.Warn("No se pudo enviar mensaje al canal: canal bloqueado o lleno")
+								//Logger.Warn("No se pudo enviar mensaje al canal: canal bloqueado o lleno")
 							}
 							break
 						} else {
@@ -435,7 +435,7 @@ func PlanificarLPConFIFO() {
 							case ReadyChan <- struct{}{}:
 								Logger.Debug("Se informo que hay un proceso nuevo en READY, Desde el planificador de largo plazo")
 							default:
-								Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
+								//Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
 							}
 							break //Volvemos arriba
 						} else {
@@ -480,7 +480,7 @@ func PlanificarLPConPMCP() {
 						case ReadyChan <- struct{}{}:
 							Logger.Debug("Se informo que hay un proceso nuevo en READY")
 						default:
-							Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
+							//Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
 						}
 
 						break // Intentar seguir inicializando más procesos
@@ -516,7 +516,7 @@ func PlanificarLPConPMCP() {
 						case ReadyChan <- struct{}{}:
 							Logger.Debug("Se informo que hay un proceso nuevo en READY")
 						default:
-							Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
+							//Logger.Warn("No se informo que hay un proceso nuevo en READY: canal bloqueado o lleno")
 						}
 
 						continue // Intentar seguir inicializando más procesos
@@ -909,7 +909,7 @@ func ProcesarResultadoCPU(resultado ResultadoCPU) {
 		case ReadyChan <- struct{}{}:
 			Logger.Debug("Se manda senial de que hay proceso en READY")
 		default:
-			Logger.Warn("No se mando senial de que hay proceso en READY")
+			//Logger.Warn("No se mando senial de que hay proceso en READY")
 		}
 	default:
 		Logger.Warn(fmt.Sprintf("Motivo desconocido para PID %d: %s", resultado.Pid, resultado.Motivo))
@@ -943,7 +943,7 @@ func PlanificarMedianoPlazo() {
 				case ReadyChan <- struct{}{}:
 					Logger.Debug("Se manda senial de que hay proceso en READY")
 				default:
-					Logger.Warn("No se mando senial de que hay proceso en READY")
+					//Logger.Warn("No se mando senial de que hay proceso en READY")
 				}
 			} else {
 				// No está en BLOCKED, buscar en SUSP_BLOCKED
@@ -1242,7 +1242,7 @@ func InicializarProcesoMemoria(handshake *Proceso) bool {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		Logger.Error(fmt.Sprintf("respuesta no exitosa del servidor: %s", resp.Status))
+		Logger.Warn(fmt.Sprintf("Memoria no tiene los recursos suficientes para inicializar el proceso"))
 		return false
 	}
 
@@ -1789,7 +1789,7 @@ func INIT_PROC(archivo_pseudocodigo string, tamanio int) {
 	case NotificarLargoPlazo <- struct{}{}:
 		//Logger.Debug("INIT_PROC notifico al planificador de largo plazo")
 	default:
-		Logger.Warn("No se pudo notificar al planificador de largo plazo: canal lleno o bloqueado")
+		//Logger.Warn("No se pudo notificar al planificador de largo plazo: canal lleno o bloqueado")
 	}
 }
 func EXIT() {
