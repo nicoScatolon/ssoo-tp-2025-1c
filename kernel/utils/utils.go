@@ -1002,12 +1002,6 @@ func IniciarTimerSuspension(pid int) {
 
 		NotificarMemoriaSuspender(proceso.Pcb.Pid)
 
-		select {
-		case NotificarLargoPlazo <- struct{}{}:
-			Logger.Debug("Se notifico que hay mas espacio disponible")
-		default:
-		}
-
 		duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
 		ActualizarMetricas(&proceso.Pcb, ESTADO_BLOCKED, int(duracion.Milliseconds()))
 
@@ -1305,11 +1299,22 @@ func NotificarMemoriaSuspender(pid int) {
 	url := fmt.Sprintf("http://%s:%d/suspender-proceso", globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory)
 	body := fmt.Sprintf(`{"pid": %d}`, pid)
 
-	_, err := http.Post(url, "application/json", bytes.NewBuffer([]byte(body)))
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer([]byte(body)))
+	
+	
 	if err != nil {
 		Logger.Error(fmt.Sprintf("Error notificando a memoria suspender pid%d", pid))
-	} else {
+		} else {
 		Logger.Debug(fmt.Sprintf("Memoria notificada para suspender PID %d", pid))
+	if resp.StatusCode == http.StatusOK {
+		//Logger.Debug(fmt.Sprintf("Memoria confirmo des-suspension PID <%d>  %s", pid, string(resBo)))
+		select {
+		case NotificarLargoPlazo <- struct{}{}:
+			Logger.Debug("Se notifico que hay mas espacio disponible")
+		default:
+		}
+	}
+	defer resp.Body.Close()
 	}
 }
 func NotificarMemoriaDesSuspender(pid int) bool {
