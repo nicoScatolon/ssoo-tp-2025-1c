@@ -1143,9 +1143,9 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool, offse
 		Logger.Error("Contenido de la pagina excede el tamanio maximo permitido", "tamanio", len(contenido), "maximo", globals.ConfigCPU.PageSize)
 		return fmt.Errorf("contenido de la pagina excede el tamanio maximo permitido: %d bytes", globals.ConfigCPU.PageSize)
 	}
-	Logger.Debug("Se quedo afuera?")
+
 	if ExisteEnCache(pagina) {
-		Logger.Debug("Se quedo adentro?")
+		Logger.Info(fmt.Sprintf("PID: <%d> - Cache Hit - Pagina: <%d>", pid, pagina))
 		err := ActualizarPaginaEnCache(pagina, offset, contenido)
 		if err != nil {
 			Logger.Error("No se pudo actualizar la pagina en cache", "pagina", pagina, "error", err)
