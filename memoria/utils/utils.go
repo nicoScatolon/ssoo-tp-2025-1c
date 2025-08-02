@@ -105,7 +105,7 @@ func InicializarProcesoEnMemoria(info globals.InfoInstruccionesProceso) error {
 	marcos, err := ReservarMarcosDeProceso(info.Pcb.Pid, info.Tamanio)
 	if err != nil {
 		err := fmt.Errorf("error al reservar marcos para el proceso PID %d: %s", info.Pcb.Pid, err)
-		Logger.Debug("Fallo al reservar marcos")
+		Logger.Debug(fmt.Sprintf("Fallo al reservar marcos: %s", err))
 		return err
 	}
 
@@ -717,7 +717,6 @@ func SuspenderProceso(w http.ResponseWriter, r *http.Request) {
 
 func LiberarMemoriaFisica(pid int) (int, error) {
 	marcosAsignados, err := ObtenerTodosLosMarcosAsignados(pid)
-
 	if err != nil {
 		Logger.Error(fmt.Sprintf("error al obtener marcos del proceso PID %d: %s", pid, err))
 		return -1, err
@@ -725,18 +724,26 @@ func LiberarMemoriaFisica(pid int) (int, error) {
 
 	Logger.Debug(fmt.Sprintf("Liberando memoria fisica del proceso PID %d, marcos: %v", pid, marcosAsignados))
 
-	if marcosAsignados == nil {
-		Logger.Warn("Se intento liberar memoria fisica pero no habia nada para liberar")
+	if len(marcosAsignados) == 0 {
+		Logger.Warn("Se intentó liberar memoria física pero no había nada para liberar")
 		return 0, nil
 	}
 
 	err = LiberarMarcos(marcosAsignados)
 	if err != nil {
-		return -1, fmt.Errorf("error al liberar uno o mas marcos del proceso PID %d: %s", pid, err)
+		return -1, fmt.Errorf("error al liberar uno o más marcos del proceso PID %d: %s", pid, err)
 	}
 
-	Logger.Debug(fmt.Sprintf("memoria liberada para el proceso PID %d", pid))
+	// ✅ Eliminar del mapa de marcos asignados del proceso
+	globals.MutexTablasDeMemoria.Lock()
+	if proceso, ok := globals.TablasDeMemoria[pid]; ok {
+		for _, marco := range marcosAsignados {
+			delete(proceso.MarcosAsignados, marco)
+		}
+	}
+	globals.MutexTablasDeMemoria.Unlock()
 
+	Logger.Debug(fmt.Sprintf("Memoria liberada para el proceso PID %d", pid))
 	Logger.Debug(fmt.Sprintf("Memoria liberada: %d", len(marcosAsignados)*globals.ClientConfig.PageSize))
 
 	return len(marcosAsignados), nil
@@ -988,8 +995,6 @@ func RecibirSolicitudDeIntruccionDeCPU(w http.ResponseWriter, r *http.Request) {
 
 // Guardar un proceso suspendido en SWAP
 func GuardarProcesoEnSwap(pid int) error {
-	globals.MutexArchivoSwap.Lock()
-	defer globals.MutexArchivoSwap.Unlock()
 
 	path := globals.ClientConfig.SwapfilePath
 
@@ -1092,6 +1097,8 @@ func EscribirMarcosEnOrden(file *os.File, pid int) ([]globals.OrdenDeSwap, error
 }
 
 func GuardarEnMapaDeSwap(pid int, base int64, limite int64, orden []globals.OrdenDeSwap) {
+	globals.MutexArchivoSwap.Lock()
+	defer globals.MutexArchivoSwap.Unlock()
 	globals.ProcesosEnSwap[pid] = &globals.InfoProcesoSWAP{
 		Pid:    pid,
 		Base:   base,
@@ -1102,6 +1109,8 @@ func GuardarEnMapaDeSwap(pid int, base int64, limite int64, orden []globals.Orde
 
 // Devuelve struct con base y limite de un proceso en SWAP
 func CargarMapaDeSwap(pid int) (globals.InfoProcesoSWAP, error) {
+	globals.MutexArchivoSwap.Lock()
+	defer globals.MutexArchivoSwap.Unlock()
 	mapaSwap := globals.ProcesosEnSwap[pid]
 	if mapaSwap == nil {
 		return globals.InfoProcesoSWAP{}, fmt.Errorf("proceso PID %d no encontrado en SWAP", pid)
@@ -1112,8 +1121,6 @@ func CargarMapaDeSwap(pid int) (globals.InfoProcesoSWAP, error) {
 
 // Cargar desde SWAP un proceso suspendido
 func CargarProcesoDesdeSwap(pid int) (int, error) {
-	globals.MutexArchivoSwap.Lock()
-	defer globals.MutexArchivoSwap.Unlock()
 
 	path := globals.ClientConfig.SwapfilePath
 
@@ -1142,14 +1149,26 @@ func CargarProcesoDesdeSwap(pid int) (int, error) {
 
 	var marcos []int
 
+	globals.MutexTablasDeMemoria.Lock()
+	proceso, existe := globals.TablasDeMemoria[pid]
+	if !existe {
+		globals.MutexTablasDeMemoria.Unlock()
+		return 0, fmt.Errorf("el proceso PID %d no tiene tabla de memoria cargada", pid)
+	}
+
 	for i := 0; i < len(mapaSwap.Orden); i++ {
 		marco, err := ReservarYDevolverMarcoLibre()
 		if err != nil {
+			globals.MutexTablasDeMemoria.Unlock()
 			return 0, fmt.Errorf("error al reservar marco para el proceso PID %d: %s", pid, err)
 		}
 		Logger.Debug(fmt.Sprintf("Marco %d reservado para PID %d", marco, pid))
 		marcos = append(marcos, marco)
+
+		// 🔧 ¡REGISTRAR EL MARCO!
+		proceso.MarcosAsignados[marco] = true
 	}
+	globals.MutexTablasDeMemoria.Unlock()
 
 	Logger.Debug(fmt.Sprintf("Se reservaron %v marcos para el proceso PID %d", marcos, pid))
 
@@ -1260,6 +1279,8 @@ func BuscarEntradaPorRuta(tabla globals.TablaNivel, ruta []int) (*globals.Entrad
 }
 
 func LiberarMemoriaSwap(pid int) error {
+	globals.MutexArchivoSwap.Lock()
+	defer globals.MutexArchivoSwap.Unlock()
 	proc, ok := globals.ProcesosEnSwap[pid]
 	if !ok {
 		return fmt.Errorf("proceso PID %d no encontrado en SWAP", pid)
