@@ -502,11 +502,18 @@ func InstruccionREAD(instr []string, ctx *globals.ContextoEjecucion, pagina int,
 				return
 			}
 
-			contenido, err = PedirPaginaCompleta(ctx.PID, marco, 0)
+			contenidoPaginaCompleta, err := PedirPaginaCompleta(ctx.PID, marco, 0)
 			if err != nil {
 				Logger.Error("Error leyendo memoria ", "error", err)
 				return
 			}
+
+			if offset+tamanio > len(contenidoPaginaCompleta) {
+				Logger.Error("Offset + tamaño excede el tamaño de página")
+				return
+			}
+
+			contenido = contenidoPaginaCompleta[offset : offset+tamanio]
 
 			err = AgregarACache(ctx.PID, pagina, contenido, false, offset)
 			if err != nil {
@@ -1005,7 +1012,7 @@ func LeerMemoria(pid int, marco int, tamanio int) (byte, error) {
 	}
 
 	Logger.Debug("Lectura de memoria exitosa", "pid", pid, "marco", marco, "offset", tamanio, "byte", string(byte(result.Byte)))
-
+	Logger.Info(fmt.Sprintf("PID: <%d> - Accion: <LEER> - Direccion Fisica: <%d%d> - Valor: <%s>", pid, marco, tamanio, string(byte(result.Byte))))
 	return byte(result.Byte), nil
 }
 
@@ -1035,6 +1042,8 @@ func EscribirEnMemoria(pid int, marco int, offset int, data byte) error {
 		return fmt.Errorf("error desde Memoria: %s", string(bodyBytes))
 	}
 	Logger.Debug("Escritura en memoria exitosa", "pid", pid, "marco", marco, "offset", offset, "data", string(data))
+	Logger.Info(fmt.Sprintf("PID: <%d> - Accion: <ESCRIBIR> - Direccion Fisica: <%d%d> - Valor: <%s>", pid, marco, offset, string(data)))
+
 	return nil
 }
 
@@ -1074,8 +1083,6 @@ func PedirPaginaCompleta(pid int, marco int, offset int) ([]byte, error) {
 		return nil, err
 	}
 
-	Logger.Info(fmt.Sprintf("PID: <%d> - Accion: <LEER> - Direccion Fisica: <%d%d> - Valor: <%s>", pid, marco, offset, data))
-
 	return data, nil
 }
 
@@ -1106,7 +1113,6 @@ func EscribirPaginaCompleta(pid int, marco int, offset int, contenido []byte) er
 		return fmt.Errorf("error desde Memoria: %s", string(bodyBytes))
 	}
 
-	Logger.Info(fmt.Sprintf("PID: <%d> - Accion: <ESCRIBIR> - Direccion Fisica: <%d%d> - Valor: <%s>", pid, marco, offset, contenido))
 	return nil
 }
 
@@ -1175,9 +1181,7 @@ func AgregarACache(pid int, pagina int, contenido []byte, modificado bool, offse
 			return fmt.Errorf("offset inválido o contenido excede el tamaño de página")
 		}
 
-		for i := 0; i < len(contenido); i++ {
-			nuevaEntrada.Contenido[offset+i] = contenido[i]
-		}
+		copy(nuevaEntrada.Contenido[offset:], contenido)
 
 		nuevaEntrada.Modificado = true
 		nuevaEntrada.Uso = true
