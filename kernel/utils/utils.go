@@ -681,7 +681,7 @@ func PlanificarCPConSRT() {
 				}
 			case <-CpuLibreChan:
 				if !ColasEstados[ESTADO_READY].EstaVacia() {
-					EnviarProcesoAEjecutar()
+					ReadyChan <- struct{}{}
 				}
 			}
 		}
@@ -689,6 +689,9 @@ func PlanificarCPConSRT() {
 }
 func EnviarProcesoAEjecutar() {
 	proceso := ColasEstados[ESTADO_READY].DesencolarConMenorEstimacion()
+	if proceso == nil {
+		return
+	}
 	duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
 	ActualizarMetricas(&proceso.Pcb, ESTADO_READY, int(duracion.Milliseconds()))
 	cpu := ObtenerCPULibre(proceso.Pcb.Pid)
@@ -1242,7 +1245,7 @@ func InicializarProcesoMemoria(handshake *Proceso) bool {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		Logger.Warn(fmt.Sprintf("Memoria no tiene los recursos suficientes para inicializar el proceso"))
+		Logger.Warn("Memoria no tiene los recursos suficientes para inicializar el proceso")
 		return false
 	}
 
