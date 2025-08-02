@@ -238,9 +238,9 @@ func InicializarLargoPlazo() {
 
 	switch ConfigKernel.ReadyIngressAlgorithm {
 	case "FIFO":
-		PlanificarLPConFIFO()
+		go PlanificarLPConFIFO()
 	case "PMCP":
-		PlanificarLPConPMCP()
+		go PlanificarLPConPMCP()
 	default:
 		Logger.Error(fmt.Sprintf("Algoritmo de planificacion no valido: %s", ConfigKernel.ReadyIngressAlgorithm))
 		panic("Error fatal: algoritmo de planificacion invalido")
@@ -256,11 +256,11 @@ func InicializarCortoPlazo() {
 
 	switch ConfigKernel.SchedulerAlgorithm {
 	case "FIFO":
-		PlanificarCPConFIFO()
+		go PlanificarCPConFIFO()
 	case "SJF":
-		PlanificarCPConSJF()
+		go PlanificarCPConSJF()
 	case "SRT":
-		PlanificarCPConSRT()
+		go PlanificarCPConSRT()
 	default:
 		Logger.Error(fmt.Sprintf("Algoritmo de planificacion no valido: %s", ConfigKernel.ReadyIngressAlgorithm))
 		panic("Error fatal: algoritmo de planificacion invalido")
