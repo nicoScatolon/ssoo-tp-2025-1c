@@ -1052,15 +1052,17 @@ func EscribirMarcosEnOrden(file *os.File, pid int) ([]globals.OrdenDeSwap, error
 		return nil, fmt.Errorf("error al obtener marcos asignados del proceso PID %d: %w", pid, err)
 	}
 
-	// Crear un mapa de marcos ya incluidos en ordenMarcos
-	marcosIncluidos := make(map[int]bool)
+	// Crear un mapa solo con los marcos que tienen ruta (Indices no nulos)
+	marcosConRuta := make(map[int]bool)
 	for _, om := range ordenMarcos {
-		marcosIncluidos[om.Marco] = true
+		if om.Indices != nil {
+			marcosConRuta[om.Marco] = true
+		}
 	}
 
-	// Agregar marcos faltantes (sin ruta)
+	// Agregar al final los marcos sin ruta
 	for _, marco := range marcosAsignados {
-		if !marcosIncluidos[marco] {
+		if !marcosConRuta[marco] {
 			ordenMarcos = append(ordenMarcos, globals.OrdenDeSwap{
 				Indices: nil,
 				Marco:   marco,
@@ -1068,19 +1070,22 @@ func EscribirMarcosEnOrden(file *os.File, pid int) ([]globals.OrdenDeSwap, error
 		}
 	}
 
-	// Escribir todos los marcos (ordenados + sin ruta)
-	for i, ordenMarco := range ordenMarcos {
-		contenidoMarco, err := ObtenerContenidoMarco(ordenMarco.Marco)
+	// Ahora escribir los marcos en orden
+	for _, om := range ordenMarcos {
+		contenido, err := ObtenerContenidoMarco(om.Marco)
 		if err != nil {
-			return nil, fmt.Errorf("error al obtener contenido del marco %d (índice %d): %w", ordenMarco.Marco, i, err)
+			return nil, fmt.Errorf("error al obtener contenido del marco %d: %w", om.Marco, err)
 		}
 
-		if len(contenidoMarco) != tamPagina {
-			return nil, fmt.Errorf("contenido del marco %d no tiene tamaño %d, tiene %d", ordenMarco.Marco, tamPagina, len(contenidoMarco))
+		// Asegurarse de escribir toda la página
+		if len(contenido) < tamPagina {
+			relleno := make([]byte, tamPagina-len(contenido))
+			contenido = append(contenido, relleno...)
 		}
 
-		if _, err := file.Write(contenidoMarco); err != nil {
-			return nil, fmt.Errorf("error al escribir marco %d en SWAP: %w", ordenMarco.Marco, err)
+		_, err = file.Write(contenido)
+		if err != nil {
+			return nil, fmt.Errorf("error al escribir contenido del marco %d en archivo: %w", om.Marco, err)
 		}
 	}
 
