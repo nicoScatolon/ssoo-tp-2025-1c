@@ -1042,6 +1042,7 @@ func EscribirMarcosEnOrden(file *os.File, pid int) ([]globals.OrdenDeSwap, error
 	if err != nil {
 		return nil, fmt.Errorf("error al obtener marcos del proceso PID %d: %s", pid, err)
 	}
+	tamPagina := globals.ClientConfig.PageSize
 
 	for i, ordenMarco := range ordenMarcos {
 		contenidoMarco, err := ObtenerContenidoMarco(ordenMarco.Marco)
@@ -1049,15 +1050,18 @@ func EscribirMarcosEnOrden(file *os.File, pid int) ([]globals.OrdenDeSwap, error
 			return nil, fmt.Errorf("error al obtener contenido del marco %d (indice %d): %w", ordenMarco.Marco, i, err)
 		}
 
-		if len(contenidoMarco) < globals.ClientConfig.PageSize {
-			relleno := make([]byte, globals.ClientConfig.PageSize-len(contenidoMarco))
+		if len(contenidoMarco) < tamPagina {
+			relleno := make([]byte, tamPagina-len(contenidoMarco))
 			contenidoMarco = append(contenidoMarco, relleno...)
+		}
+
+		if len(contenidoMarco) != tamPagina {
+			return nil, fmt.Errorf("contenido final del marco no tiene tamaño %d: tiene %d", tamPagina, len(contenidoMarco))
 		}
 
 		if _, err := file.Write(contenidoMarco); err != nil {
 			return nil, fmt.Errorf("error al escribir marco %d (indice %d) en SWAP: %w", ordenMarco.Marco, i, err)
 		}
-		file.WriteString("\n")
 	}
 
 	return ordenMarcos, nil
@@ -1160,36 +1164,13 @@ func LeerProcesoDesdeSWAP(file *os.File, base int64, limite int64) ([]byte, erro
 		return nil, fmt.Errorf("error al posicionarse en el archivo SWAP: %w", err)
 	}
 
-	reader := bufio.NewReader(file)
-	var datosProceso []byte
-	var totalLeido int64
-	tamPagina := globals.ClientConfig.PageSize
-	lineSize := tamPagina + 1 // +1 por el \n
-
-	for totalLeido < tamano {
-		linea, err := reader.ReadBytes('\n')
-		if err != nil && err != io.EOF {
-			return nil, fmt.Errorf("error al leer desde SWAP: %w", err)
-		}
-
-		// Eliminar el \n si existe
-		if len(linea) > 0 && linea[len(linea)-1] == '\n' {
-			linea = linea[:len(linea)-1]
-		}
-
-		if len(linea) != tamPagina {
-			return nil, fmt.Errorf("linea con tamaño incorrecto: se esperaban %d bytes pero se leyeron %d", tamPagina, len(linea))
-		}
-
-		datosProceso = append(datosProceso, linea...)
-		totalLeido += int64(lineSize)
-
-		if err == io.EOF {
-			break
-		}
+	datos := make([]byte, tamano)
+	n, err := io.ReadFull(file, datos)
+	if err != nil {
+		return nil, fmt.Errorf("error al leer desde SWAP: se esperaban %d bytes, se leyeron %d: %w", tamano, n, err)
 	}
 
-	return datosProceso, nil
+	return datos, nil
 }
 
 func RecorrerYEscribirMarcosOrdenados(pid int, marcos []int, contenido []byte, ordenMarcos []globals.OrdenDeSwap) error {
