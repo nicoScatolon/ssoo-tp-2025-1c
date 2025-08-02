@@ -343,10 +343,10 @@ func EjecutarProceso(ctx *globals.ContextoEjecucion) {
 
 		if globals.INTERRUPCION.Load() {
 			globals.TERMINADO.Store(true)
-			NotificarInterruptAlKernel(*ctx, instr, "Replanificacion")
 			GuardarPaginasDeCacheEnMemoria(ctx.PID)
 			LimpiarTLB()
 			LimpiarCache()
+			NotificarInterruptAlKernel(*ctx, instr, "Replanificacion")
 			Logger.Debug("Proceso interrumpido (post-instrucción)", "pid", ctx.PID)
 			return
 		}

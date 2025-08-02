@@ -134,8 +134,8 @@ var (
 	ReadyChan    = make(chan struct{}, 10) // Canal para avisar que hay proceso READY
 )
 var (
-	ProcesoABlocked = make(chan int) // PID de procesos que pasan a BLOCKED
-	FinDeIO         = make(chan int) // PID de procesos que finalizan IO
+	ProcesoABlocked = make(chan int, 50) // PID de procesos que pasan a BLOCKED
+	FinDeIO         = make(chan int)     // PID de procesos que finalizan IO
 	IODisponible    = make(chan MensajeIO)
 	NuevaIO         = make(chan MensajeIO)
 )
@@ -1567,7 +1567,7 @@ func EnviarPedidoIO(io *DispositivoIO, pid int, duracion int) {
 		"pid":    pid,
 		"tiempo": duracion,
 	})
-
+	time.Sleep(30 * time.Millisecond)
 	url := fmt.Sprintf("http://%s:%d/solicitar-io", io.IP, io.Puerto)
 	Logger.Debug(fmt.Sprintf("Pedido IO enviando a %s: PID=%d, Duracion=%dms", io.Nombre, pid, duracion))
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(body))
