@@ -1349,9 +1349,8 @@ func RegistrarModulo(nombre string, ip string, puerto int) {
 		Logger.Debug(fmt.Sprintf("Buscando proceso en espera de IO: <%s>", nombre))
 		siguienteProceso := ObtenerSiguienteBloqueado(nombre)
 		if siguienteProceso != nil {
-			mutexIO.Lock()
+
 			io := ObtenerDisponible(nombre)
-			mutexIO.Unlock()
 
 			if io != nil {
 				Logger.Debug(fmt.Sprintf("PID <%d> haciendo IO <%s> tras registrar nuevo dispositivo", siguienteProceso.Pid, nombre))
