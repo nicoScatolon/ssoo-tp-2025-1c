@@ -771,9 +771,7 @@ func DesSuspenderProceso(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "error al cargar desde SWAP", http.StatusInternalServerError)
 		return
 	}
-	// if marcosAsignados == 0 {
-	// 	marcosAsignados = len(globals.InfoProcesoSWAP[pid].OrdenDeSwap)
-	// }
+
 	Logger.Debug("Cargo el proceos de swap")
 	time.Sleep(time.Duration(globals.ClientConfig.SwapDelay) * time.Millisecond)
 
@@ -1041,24 +1039,47 @@ func ProcesoYaExisteEnSwap(pid int) bool {
 }
 
 func EscribirMarcosEnOrden(file *os.File, pid int) ([]globals.OrdenDeSwap, error) {
-	ordenMarcos, err := ObtenerMarcosOrdenadosDeProceso(pid)
-	if err != nil {
-		return nil, fmt.Errorf("error al obtener marcos del proceso PID %d: %s", pid, err)
-	}
 	tamPagina := globals.ClientConfig.PageSize
 
+	ordenMarcos, err := ObtenerMarcosOrdenadosDeProceso(pid)
+	if err != nil {
+		return nil, fmt.Errorf("error al obtener marcos ordenados del proceso PID %d: %w", pid, err)
+	}
+
+	marcosAsignados, err := ObtenerTodosLosMarcosAsignados(pid)
+	if err != nil {
+		return nil, fmt.Errorf("error al obtener marcos asignados del proceso PID %d: %w", pid, err)
+	}
+
+	// Crear un mapa de marcos ya incluidos en ordenMarcos
+	marcosIncluidos := make(map[int]bool)
+	for _, om := range ordenMarcos {
+		marcosIncluidos[om.Marco] = true
+	}
+
+	// Agregar marcos faltantes (sin ruta)
+	for _, marco := range marcosAsignados {
+		if !marcosIncluidos[marco] {
+			ordenMarcos = append(ordenMarcos, globals.OrdenDeSwap{
+				Indices: nil,
+				Marco:   marco,
+			})
+		}
+	}
+
+	// Escribir todos los marcos (ordenados + sin ruta)
 	for i, ordenMarco := range ordenMarcos {
 		contenidoMarco, err := ObtenerContenidoMarco(ordenMarco.Marco)
 		if err != nil {
-			return nil, fmt.Errorf("error al obtener contenido del marco %d (indice %d): %w", ordenMarco.Marco, i, err)
+			return nil, fmt.Errorf("error al obtener contenido del marco %d (índice %d): %w", ordenMarco.Marco, i, err)
 		}
 
 		if len(contenidoMarco) != tamPagina {
-			return nil, fmt.Errorf("contenido final del marco no tiene tamaño %d: tiene %d", tamPagina, len(contenidoMarco))
+			return nil, fmt.Errorf("contenido del marco %d no tiene tamaño %d, tiene %d", ordenMarco.Marco, tamPagina, len(contenidoMarco))
 		}
 
 		if _, err := file.Write(contenidoMarco); err != nil {
-			return nil, fmt.Errorf("error al escribir marco %d (indice %d) en SWAP: %w", ordenMarco.Marco, i, err)
+			return nil, fmt.Errorf("error al escribir marco %d en SWAP: %w", ordenMarco.Marco, err)
 		}
 	}
 
@@ -1169,37 +1190,42 @@ func LeerProcesoDesdeSWAP(file *os.File, base int, limite int) ([]byte, error) {
 
 func RecorrerYEscribirMarcosOrdenados(pid int, marcos []int, contenido []byte, ordenMarcos []globals.OrdenDeSwap) error {
 	tamPagina := globals.ClientConfig.PageSize
+
 	if len(marcos) != len(ordenMarcos) {
 		return fmt.Errorf("cantidad de marcos (%d) no coincide con cantidad de entradas (%d)", len(marcos), len(ordenMarcos))
 	}
+
 	totalBytes := len(marcos) * tamPagina
 	if len(contenido) < totalBytes {
 		return fmt.Errorf("contenido insuficiente: se esperaban al menos %d bytes, pero hay %d", totalBytes, len(contenido))
 	}
-	globals.MutexTablasDeMemoria.Lock()
-	defer globals.MutexTablasDeMemoria.Unlock()
 
+	// Asigno rutas solo si hay Indices (dentro del lock)
+	globals.MutexTablasDeMemoria.Lock()
 	tabla := globals.TablasDeMemoria[pid].TablaRaiz
-	// Asigno marcos y rutas
 	for i, ordenMarco := range ordenMarcos {
+		if ordenMarco.Indices == nil {
+			continue // sin ruta, se omite
+		}
 		entrada, err := BuscarEntradaPorRuta(tabla, ordenMarco.Indices)
 		if err != nil {
+			globals.MutexTablasDeMemoria.Unlock()
 			return fmt.Errorf("no se pudo encontrar la entrada para la ruta %v: %w", ordenMarco.Indices, err)
 		}
 		entrada.Marco = marcos[i]
 		entrada.Presente = true
 		Logger.Debug(fmt.Sprintf("Asignado marco %d en ruta %v", marcos[i], ordenMarco.Indices))
 	}
+	globals.MutexTablasDeMemoria.Unlock()
 
-	// Escribo fuera del lock para no bloquear durante I/O
+	// Escribir el contenido completo de todos los marcos (siempre)
 	offset := 0
-	for i, ordenMarco := range ordenMarcos {
+	for i, _ := range ordenMarcos {
 		marco := marcos[i]
-		Logger.Debug(fmt.Sprintf("Escribiendo marco %d para PID %d en ruta %v (offset %d)", marco, pid, ordenMarco.Indices, offset))
+		Logger.Debug(fmt.Sprintf("Escribiendo marco %d para PID %d (offset %d)", marco, pid, offset))
 		EscribirMarcoCompleto(marco, pid, contenido[offset:offset+tamPagina])
-		Logger.Debug(fmt.Sprintf("En el PID <%d> se escribio: %s", pid, string(contenido[offset:offset+tamPagina])))
+		Logger.Debug(fmt.Sprintf("En el PID <%d> se escribió: %s", pid, string(contenido[offset:offset+tamPagina])))
 		offset += tamPagina
-
 	}
 
 	return nil
