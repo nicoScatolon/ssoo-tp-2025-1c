@@ -503,14 +503,13 @@ func PlanificarLPConPMCP() {
 					proceso := ColasEstados[ESTADO_NEW].ProcesoMenorTamanio()
 
 					if InicializarProcesoMemoria(proceso) {
+						Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado <NEW> al estado <READY>", proceso.Pcb.Pid))
 
 						ColasEstados[ESTADO_NEW].BuscarYRemover(proceso.Pcb.Pid)
 						duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
 						ActualizarMetricas(&proceso.Pcb, ESTADO_NEW, int(duracion.Milliseconds()))
 
 						ColasEstados[ESTADO_READY].Encolar(proceso)
-
-						Logger.Info(fmt.Sprintf("## (<PID:%d>) Pasa del estado <NEW> al estado <READY>", proceso.Pcb.Pid))
 
 						select {
 						case ReadyChan <- struct{}{}:
@@ -1000,14 +999,13 @@ func IniciarTimerSuspension(pid int) {
 	proceso := ColasEstados[ESTADO_BLOCKED].BuscarYRemover(pid)
 	if proceso != nil {
 
-		NotificarMemoriaSuspender(proceso.Pcb.Pid)
-
 		duracion := time.Since(proceso.Pcb.TiempoEntradaEstado)
 		ActualizarMetricas(&proceso.Pcb, ESTADO_BLOCKED, int(duracion.Milliseconds()))
+		if NotificarMemoriaSuspender(proceso.Pcb.Pid) {
+			ColasEstados[ESTADO_SUSP_BLOCKED].Encolar(proceso)
+			Logger.Info(fmt.Sprintf("## (<PID%d>) Pasa del estado <BLOCKED> al estado <SUSP_BLOCKED>", proceso.Pcb.Pid))
+		}
 
-		ColasEstados[ESTADO_SUSP_BLOCKED].Encolar(proceso)
-
-		Logger.Info(fmt.Sprintf("## (<PID%d>) Pasa del estado <BLOCKED> al estado <SUSP_BLOCKED>", proceso.Pcb.Pid))
 	} else {
 		// No está en BLOCKED → ya terminó IO antes del timeout
 		Logger.Debug(fmt.Sprintf("## (<PID:%d>) Timer cancelado, proceso ya no esta en BLOCKED", pid))
@@ -1295,27 +1293,28 @@ func NotificarFinProcesoAMemoria(pid int) bool {
 	Logger.Debug(fmt.Sprintf("Memoria respondio con estado no exitoso para PID %d: %s", pid, resp.Status))
 	return false
 }
-func NotificarMemoriaSuspender(pid int) {
+func NotificarMemoriaSuspender(pid int) bool {
 	url := fmt.Sprintf("http://%s:%d/suspender-proceso", globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory)
 	body := fmt.Sprintf(`{"pid": %d}`, pid)
 
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer([]byte(body)))
-	
-	
+
 	if err != nil {
 		Logger.Error(fmt.Sprintf("Error notificando a memoria suspender pid%d", pid))
-		} else {
+	} else {
 		Logger.Debug(fmt.Sprintf("Memoria notificada para suspender PID %d", pid))
-	if resp.StatusCode == http.StatusOK {
-		//Logger.Debug(fmt.Sprintf("Memoria confirmo des-suspension PID <%d>  %s", pid, string(resBo)))
-		select {
-		case NotificarLargoPlazo <- struct{}{}:
-			Logger.Debug("Se notifico que hay mas espacio disponible")
-		default:
+		if resp.StatusCode == http.StatusOK {
+			//Logger.Debug(fmt.Sprintf("Memoria confirmo des-suspension PID <%d>  %s", pid, string(resBo)))
+			select {
+			case NotificarLargoPlazo <- struct{}{}:
+				Logger.Debug("Se notifico que hay mas espacio disponible")
+			default:
+			}
+			defer resp.Body.Close()
+			return true
 		}
 	}
-	defer resp.Body.Close()
-	}
+	return false
 }
 func NotificarMemoriaDesSuspender(pid int) bool {
 	url := fmt.Sprintf("http://%s:%d/des-suspender-proceso", globals.ClientConfig.IPMemory, globals.ClientConfig.PortMemory)
