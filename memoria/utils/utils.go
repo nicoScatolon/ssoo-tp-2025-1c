@@ -1272,28 +1272,25 @@ func LiberarMemoriaSwap(pid int) error {
 
 func LimpiarRangoEnArchivo(file *os.File, base int64, limite int64) error {
 	pageSize := int64(globals.ClientConfig.PageSize)
-	lineSize := pageSize + 1
-	cantLineas := (limite - base) / lineSize
+	cantLineas := (limite - base) / pageSize
 
 	// Validación extra por si no es múltiplo exacto
-	if (limite-base)%lineSize != 0 {
-		return fmt.Errorf("el rango no es múltiplo del tamaño de línea (page + \\n)")
+	if (limite-base)%pageSize != 0 {
+		return fmt.Errorf("el rango no es múltiplo del tamaño de página")
 	}
 
-	// Generar una línea vacía del mismo largo que la original
-	lineaVacia := strings.Repeat(" ", int(pageSize)) + "\n"
-	contenido := []byte(lineaVacia)
+	// Generar una "página vacía" con espacios
+	lineaVacia := []byte(strings.Repeat(" ", int(pageSize)))
 
 	for i := int64(0); i < cantLineas; i++ {
-		offset := base + i*lineSize
+		offset := base + i*pageSize
 		if _, err := file.Seek(offset, io.SeekStart); err != nil {
 			return fmt.Errorf("error al posicionarse en archivo: %s", err)
 		}
-		if _, err := file.Write(contenido); err != nil {
+		if _, err := file.Write(lineaVacia); err != nil {
 			return fmt.Errorf("error al escribir marco vacío: %s", err)
 		}
 	}
-
 	return nil
 }
 
