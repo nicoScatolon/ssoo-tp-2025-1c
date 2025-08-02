@@ -1332,7 +1332,6 @@ func NotificarMemoriaDesSuspender(pid int) bool {
 // ---------------IO---------------
 func RegistrarModulo(nombre string, ip string, puerto int) {
 	mutexIO.Lock()
-	defer mutexIO.Unlock()
 
 	nuevoDispositivo := &DispositivoIO{
 		Nombre:    nombre,
@@ -1344,7 +1343,7 @@ func RegistrarModulo(nombre string, ip string, puerto int) {
 
 	modulosIO[nombre] = append(modulosIO[nombre], nuevoDispositivo)
 	Logger.Debug(fmt.Sprintf("Dispositivo IO registrado  <%s> <(%s:%d)>", nombre, ip, puerto))
-
+	mutexIO.Unlock()
 	go func() {
 		Logger.Debug(fmt.Sprintf("Buscando proceso en espera de IO: <%s>", nombre))
 		siguienteProceso := ObtenerSiguienteBloqueado(nombre)
