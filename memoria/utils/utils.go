@@ -1111,7 +1111,7 @@ func CargarProcesoDesdeSwap(pid int) (int, error) {
 	}
 	Logger.Debug("Se posicio en la posicion requerida")
 
-	datosProceso, err := LeerProcesoDesdeSWAP(file, mapaSwap.Base, mapaSwap.Limite)
+	datosProceso, err := LeerProcesoDesdeSWAP(file, int(mapaSwap.Base), int(mapaSwap.Limite))
 	if err != nil {
 		return 0, err
 	}
@@ -1152,7 +1152,7 @@ func CargarProcesoDesdeSwap(pid int) (int, error) {
 	return len(marcos), nil
 }
 
-func LeerProcesoDesdeSWAP(file *os.File, base, limite int) ([]byte, error) {
+func LeerProcesoDesdeSWAP(file *os.File, base int, limite int) ([]byte, error) {
 	tamano := limite - base
 	buffer := make([]byte, tamano)
 
