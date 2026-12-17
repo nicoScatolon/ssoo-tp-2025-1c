@@ -117,7 +117,7 @@ Cada módulo de I/O representa un **dispositivo independiente** capaz de ejecuta
 
 ---
 
-## 🐛 Análisis de suspención del proyecto: Error en el planificador de largo plazo (PMCP)
+## 🐛 Análisis de suspensión del proyecto: Error en el planificador de largo plazo (PMCP)
 
 Durante la evaluación del trabajo práctico se detectó un error en la implementación del algoritmo **PMCP** (*Proceso Más Chico Primero*) en [`PlanificarLPConPMCP`](file:///home/nico/Proyectos/ssoo-tp-2025-1c/kernel/utils/utils.go#L453-L533) dentro de [kernel/utils/utils.go](file:///home/nico/Proyectos/ssoo-tp-2025-1c/kernel/utils/utils.go).
 
