@@ -116,3 +116,27 @@ Cada módulo de I/O representa un **dispositivo independiente** capaz de ejecuta
 * Se pueden ejecutar concurrentemente múltiples instancias de I/O.
 
 ---
+
+## 🐛 Análisis de suspención del proyecto: Error en el planificador de largo plazo (PMCP)
+
+Durante la evaluación del trabajo práctico se detectó un error en la implementación del algoritmo **PMCP** (*Proceso Más Chico Primero*) en [`PlanificarLPConPMCP`](file:///home/nico/Proyectos/ssoo-tp-2025-1c/kernel/utils/utils.go#L453-L533) dentro de [kernel/utils/utils.go](file:///home/nico/Proyectos/ssoo-tp-2025-1c/kernel/utils/utils.go).
+
+### ¿Cuál fue el problema?
+
+En el bucle interno encargado de inicializar o des-suspender tantos procesos como sea posible mientras haya memoria disponible, dentro de la rama que atiende la cola `SUSP_READY` ([línea 486](file:///home/nico/Proyectos/ssoo-tp-2025-1c/kernel/utils/utils.go#L486)), se colocó un `break` en lugar de un `continue` luego de des-suspender exitosamente un proceso:
+
+```go
+if NotificarMemoriaDesSuspender(proceso.Pcb.Pid) {
+    // ...
+    break // Intentar seguir inicializando más procesos
+}
+```
+
+### Consecuencias
+
+Al ejecutar `break` en lugar de `continue`, el planificador salía prematuramente del bucle interno tras des-suspender **un único proceso** y volvía a bloquearse esperando una nueva señal en `<-NotificarLargoPlazo`. Esto provocaba que:
+
+1. Si quedaban otros procesos en `SUSP_READY` y aún había memoria disponible, no se intentaba des-suspenderlos.
+2. Si `SUSP_READY` quedaba vacía tras ese des-suspendo, tampoco se pasaba a evaluar la cola `NEW` para inicializar procesos pendientes.
+
+En escenarios con múltiples procesos suspendidos o en espera (como las pruebas de mediano/largo plazo y estabilidad), esto dejaba procesos bloqueados sin avanzar hasta que ocurriera otro evento que notificara al planificador, afectando el flujo esperado de ejecución.
